@@ -64,15 +64,14 @@ type MessageSecrets interface {
 }
 
 type InboundDeps struct {
-	Downloader           Downloader
-	Resolver             PNResolver
-	Media                MediaStore
-	Avatars              AvatarSource
-	Groups               GroupNamer
-	Secrets              MessageSecrets
-	ChannelID            string
-	TenantID             string
-	TolerateMediaFailure bool
+	Downloader Downloader
+	Resolver   PNResolver
+	Media      MediaStore
+	Avatars    AvatarSource
+	Groups     GroupNamer
+	Secrets    MessageSecrets
+	ChannelID  string
+	TenantID   string
 }
 
 const OriginCallAutoReply = "call_auto_reply"
@@ -277,6 +276,7 @@ type InboundEvent struct {
 	Origin             string              `json:"origin,omitempty"`
 	Mentions           []InboundMention    `json:"mentions,omitempty"`
 	mentionedJIDs      []string
+	mediaErr           error
 }
 
 type StatusError struct {
@@ -379,9 +379,6 @@ func buildInbound(ctx context.Context, deps InboundDeps, evt *events.Message) (I
 		return InboundEvent{}, ErrSkip
 	}
 
-	dl, s3 := deps.Downloader, deps.Media
-	tenantID := deps.TenantID
-
 	identityJID, identityAlt := identityJIDs(evt)
 	senderLid, senderPn := senderid.Resolve(ctx, deps.Resolver, identityJID, identityAlt)
 	from := senderid.From(senderLid, senderPn)
@@ -458,10 +455,7 @@ func buildInbound(ctx context.Context, deps InboundDeps, evt *events.Message) (I
 
 	case msg.GetImageMessage() != nil:
 		img := msg.GetImageMessage()
-		media, err := storedMedia(ctx, deps, evt.Info.ID, img.GetMimetype(), img)
-		if err != nil {
-			return InboundEvent{}, err
-		}
+		media := out.storedMedia(ctx, deps, img.GetMimetype(), img)
 		media.Caption = img.GetCaption()
 		out.Type = "image"
 		out.Media = media
@@ -469,10 +463,7 @@ func buildInbound(ctx context.Context, deps InboundDeps, evt *events.Message) (I
 
 	case msg.GetVideoMessage() != nil:
 		video := msg.GetVideoMessage()
-		media, err := storedMedia(ctx, deps, evt.Info.ID, video.GetMimetype(), video)
-		if err != nil {
-			return InboundEvent{}, err
-		}
+		media := out.storedMedia(ctx, deps, video.GetMimetype(), video)
 		media.Caption = video.GetCaption()
 		out.Type = "video"
 		out.Media = media
@@ -480,10 +471,7 @@ func buildInbound(ctx context.Context, deps InboundDeps, evt *events.Message) (I
 
 	case msg.GetAudioMessage() != nil:
 		audio := msg.GetAudioMessage()
-		media, err := storedMedia(ctx, deps, evt.Info.ID, audio.GetMimetype(), audio)
-		if err != nil {
-			return InboundEvent{}, err
-		}
+		media := out.storedMedia(ctx, deps, audio.GetMimetype(), audio)
 		if audio.GetPTT() {
 			out.Type = "voice"
 		} else {
@@ -494,10 +482,7 @@ func buildInbound(ctx context.Context, deps InboundDeps, evt *events.Message) (I
 
 	case msg.GetDocumentMessage() != nil:
 		doc := msg.GetDocumentMessage()
-		media, err := storedMedia(ctx, deps, evt.Info.ID, doc.GetMimetype(), doc)
-		if err != nil {
-			return InboundEvent{}, err
-		}
+		media := out.storedMedia(ctx, deps, doc.GetMimetype(), doc)
 		media.Filename = doc.GetFileName()
 		media.Caption = doc.GetCaption()
 		out.Type = "document"
@@ -533,20 +518,14 @@ func buildInbound(ctx context.Context, deps InboundDeps, evt *events.Message) (I
 
 	case msg.GetStickerMessage() != nil:
 		sticker := msg.GetStickerMessage()
-		media, err := storedMedia(ctx, deps, evt.Info.ID, sticker.GetMimetype(), sticker)
-		if err != nil {
-			return InboundEvent{}, err
-		}
+		media := out.storedMedia(ctx, deps, sticker.GetMimetype(), sticker)
 		out.Type = "sticker"
 		out.Media = media
 		applyContextInfo(&out, sticker.GetContextInfo())
 
 	case msg.GetPtvMessage() != nil:
 		ptv := msg.GetPtvMessage()
-		media, err := storedMedia(ctx, deps, evt.Info.ID, ptv.GetMimetype(), ptv)
-		if err != nil {
-			return InboundEvent{}, err
-		}
+		media := out.storedMedia(ctx, deps, ptv.GetMimetype(), ptv)
 		media.Caption = ptv.GetCaption()
 		out.Type = "video"
 		out.Media = media
@@ -656,9 +635,7 @@ func buildInbound(ctx context.Context, deps InboundDeps, evt *events.Message) (I
 		applyContextInfo(&out, product.GetContextInfo())
 		if out.RichContent != nil {
 			if productImage := product.GetProduct().GetProductImage(); productImage != nil {
-				if media, err := downloadAndStore(ctx, dl, s3, tenantID, evt.Info.ID, productImage.GetMimetype(), productImage); err == nil {
-					out.Media = media
-				}
+				out.Media, out.mediaErr = downloadAndStore(ctx, deps, evt.Info.ID, productImage.GetMimetype(), productImage)
 			}
 		}
 
@@ -669,10 +646,7 @@ func buildInbound(ctx context.Context, deps InboundDeps, evt *events.Message) (I
 		}
 		applyContextInfo(&out, order.GetContextInfo())
 		if out.RichContent != nil && len(order.GetThumbnail()) > 0 {
-			key := fmt.Sprintf("inbound-media/%s/%s", tenantID, evt.Info.ID)
-			if err := s3.Put(ctx, key, "image/jpeg", order.GetThumbnail()); err == nil {
-				out.Media = &InboundMedia{Key: key, MimeType: "image/jpeg"}
-			}
+			out.Media, out.mediaErr = putMedia(ctx, deps, evt.Info.ID, "image/jpeg", order.GetThumbnail())
 		}
 
 	case msg.GetEventMessage() != nil:
@@ -1427,26 +1401,33 @@ func contactFrom(displayName, vcard string) InboundContact {
 	}
 }
 
-func downloadAndStore(ctx context.Context, dl Downloader, s3 MediaStore, tenantID, providerMessageID, mime string, msg whatsmeow.DownloadableMessage) (*InboundMedia, error) {
-	data, err := dl.Download(ctx, msg)
+func downloadAndStore(ctx context.Context, deps InboundDeps, providerMessageID, mime string, msg whatsmeow.DownloadableMessage) (*InboundMedia, error) {
+	data, err := deps.Downloader.Download(ctx, msg)
 	if err != nil {
 		return nil, fmt.Errorf("mapper: download media: %w", err)
 	}
+	return putMedia(ctx, deps, providerMessageID, mime, data)
+}
 
-	key := fmt.Sprintf("inbound-media/%s/%s", tenantID, providerMessageID)
-	if err := s3.Put(ctx, key, mime, data); err != nil {
+func putMedia(ctx context.Context, deps InboundDeps, providerMessageID, mime string, data []byte) (*InboundMedia, error) {
+	key := fmt.Sprintf("inbound-media/%s/%s", deps.TenantID, providerMessageID)
+	if err := deps.Media.Put(ctx, key, mime, data); err != nil {
 		return nil, fmt.Errorf("mapper: store media: %w", err)
 	}
-
 	return &InboundMedia{Key: key, MimeType: mime}, nil
 }
 
-func storedMedia(ctx context.Context, deps InboundDeps, providerMessageID, mime string, msg whatsmeow.DownloadableMessage) (*InboundMedia, error) {
-	media, err := downloadAndStore(ctx, deps.Downloader, deps.Media, deps.TenantID, providerMessageID, mime, msg)
-	if err != nil && deps.TolerateMediaFailure {
-		return &InboundMedia{MimeType: mime}, nil
+func (e *InboundEvent) storedMedia(ctx context.Context, deps InboundDeps, mime string, msg whatsmeow.DownloadableMessage) *InboundMedia {
+	media, err := downloadAndStore(ctx, deps, e.ProviderMessageID, mime, msg)
+	if err != nil {
+		e.mediaErr = err
+		return &InboundMedia{MimeType: mime}
 	}
-	return media, err
+	return media
+}
+
+func (e InboundEvent) MediaFailure() error {
+	return e.mediaErr
 }
 
 func BuildStatus(evt *events.Receipt) []StatusEvent {

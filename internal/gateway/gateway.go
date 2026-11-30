@@ -898,22 +898,7 @@ func (g *gateway) handleInboundMessage(channelID string, evt *events.Message) {
 		"push_name", evt.Info.PushName,
 		"from_me", evt.Info.IsFromMe)
 
-	client, err := g.waClientFor(channelID)
-	if err != nil {
-		g.logger.Error("gateway: resolve client for inbound event", "channel_id", channelID, "message_id", evt.Info.ID, "error", err)
-		return
-	}
-
-	inbound, err := mapper.BuildInbound(g.workCtx, mapper.InboundDeps{
-		Downloader: client,
-		Resolver:   client,
-		Media:      g.mediaStore,
-		Avatars:    g.channelAvatars(channelID),
-		Groups:     g.channelGroups(channelID),
-		Secrets:    client,
-		ChannelID:  channelID,
-		TenantID:   g.tenantFor(channelID),
-	}, evt)
+	inbound, err := g.buildInbound(channelID, evt)
 	if err != nil {
 		if errors.Is(err, mapper.ErrSkip) {
 			g.logger.Info("gateway: skip non-content inbound event", "channel_id", channelID, "message_id", evt.Info.ID)
@@ -923,6 +908,41 @@ func (g *gateway) handleInboundMessage(channelID string, evt *events.Message) {
 		return
 	}
 
+	if err := g.publishInbound(channelID, inbound); err != nil {
+		g.logger.Error("gateway: publish inbound event", "channel_id", channelID, "message_id", evt.Info.ID, "error", err)
+		return
+	}
+
+	if mediaErr := inbound.MediaFailure(); mediaErr != nil {
+		g.logger.Warn("gateway: inbound media not stored, published without it and retrying",
+			"channel_id", channelID, "message_id", evt.Info.ID, "error", mediaErr)
+		go mediaRecovery{
+			delays:  inboundMediaRetryDelays,
+			build:   g.buildInbound,
+			publish: g.publishInbound,
+			logger:  g.logger,
+		}.run(channelID, evt)
+	}
+}
+
+func (g *gateway) buildInbound(channelID string, evt *events.Message) (mapper.InboundEvent, error) {
+	client, err := g.waClientFor(channelID)
+	if err != nil {
+		return mapper.InboundEvent{}, fmt.Errorf("gateway: resolve client for inbound event: %w", err)
+	}
+	return mapper.BuildInbound(g.workCtx, mapper.InboundDeps{
+		Downloader: client,
+		Resolver:   client,
+		Media:      g.mediaStore,
+		Avatars:    g.channelAvatars(channelID),
+		Groups:     g.channelGroups(channelID),
+		Secrets:    client,
+		ChannelID:  channelID,
+		TenantID:   g.tenantFor(channelID),
+	}, evt)
+}
+
+func (g *gateway) publishInbound(channelID string, inbound mapper.InboundEvent) error {
 	routingKey := amqp.InboundRoutingKey
 	publish := g.publisher.PublishInbound
 	if inbound.Group != nil {
@@ -931,15 +951,15 @@ func (g *gateway) handleInboundMessage(channelID string, evt *events.Message) {
 	}
 
 	if err := publish(g.workCtx, inbound); err != nil {
-		g.logger.Error("gateway: publish inbound event", "channel_id", channelID, "message_id", evt.Info.ID, "error", err)
-		return
+		return err
 	}
 
 	g.logger.Info("gateway: inbound event published to sender.events",
 		"channel_id", channelID,
-		"message_id", evt.Info.ID,
+		"message_id", inbound.ProviderMessageID,
 		"tenant_id", g.tenantFor(channelID),
 		"routing_key", routingKey)
+	return nil
 }
 
 func (g *gateway) handleReceipt(channelID string, evt *events.Receipt) {

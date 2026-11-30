@@ -419,37 +419,6 @@ func TestBuildInboundDocument(t *testing.T) {
 	}
 }
 
-func TestBuildInboundMediaDownloadErrorPropagates(t *testing.T) {
-	dl := fakeDownloader{err: errors.New("download failed")}
-	store := &fakeMediaStore{}
-	evt := &events.Message{
-		Info:    baseInfo("wamid.image-err", "5511999999999"),
-		Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/jpeg")}},
-	}
-
-	_, err := mapper.BuildInbound(context.Background(), testDeps(dl, nil, store), evt)
-	if err == nil {
-		t.Fatal("expected error when download fails")
-	}
-	if len(store.puts) != 0 {
-		t.Fatalf("expected no Put calls after download failure, got %d", len(store.puts))
-	}
-}
-
-func TestBuildInboundMediaStoreErrorPropagates(t *testing.T) {
-	dl := fakeDownloader{data: []byte("bytes")}
-	store := &fakeMediaStore{err: errors.New("upload failed")}
-	evt := &events.Message{
-		Info:    baseInfo("wamid.image-err2", "5511999999999"),
-		Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/jpeg")}},
-	}
-
-	_, err := mapper.BuildInbound(context.Background(), testDeps(dl, nil, store), evt)
-	if err == nil {
-		t.Fatal("expected error when media store fails")
-	}
-}
-
 func TestBuildInboundLocation(t *testing.T) {
 	evt := &events.Message{
 		Info: baseInfo("wamid.location-1", "5511999999999"),
@@ -2049,6 +2018,9 @@ func TestBuildInboundProductMessageImageDownloadFailureStillEmitsRichContent(t *
 	if len(store.puts) != 0 {
 		t.Fatalf("expected no store.Put calls after download failure, got %d", len(store.puts))
 	}
+	if out.MediaFailure() == nil {
+		t.Fatal("a product image that failed must be reported for a retry")
+	}
 }
 
 func TestBuildInboundProductMessageWithoutTitleFallsBackToUnsupported(t *testing.T) {
@@ -2150,6 +2122,34 @@ func TestBuildInboundOrderStoresTheThumbnail(t *testing.T) {
 	}
 	if string(store.puts[0].data) != "jpeg-bytes" {
 		t.Fatalf("expected the thumbnail bytes stored, got %q", store.puts[0].data)
+	}
+}
+
+func TestBuildInboundOrderThumbnailStoreFailureKeepsTheOrder(t *testing.T) {
+	out, err := mapper.BuildInbound(context.Background(), testDeps(fakeDownloader{}, nil, &fakeMediaStore{err: errors.New("s3 down")}), orderEvent([]byte("jpeg-bytes")))
+	if err != nil {
+		t.Fatalf("BuildInbound: %v", err)
+	}
+	if out.RichContent == nil || out.Media != nil {
+		t.Fatalf("the order must keep its rich content without media, got %+v %+v", out.RichContent, out.Media)
+	}
+	if out.MediaFailure() == nil {
+		t.Fatal("a thumbnail that failed must be reported for a retry")
+	}
+}
+
+func TestBuildInboundStoredMediaReportsNoFailure(t *testing.T) {
+	evt := &events.Message{
+		Info:    baseInfo("wamid.image-ok", "5511999999999"),
+		Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/jpeg")}},
+	}
+
+	out, err := mapper.BuildInbound(context.Background(), testDeps(fakeDownloader{data: []byte("jpeg")}, nil, &fakeMediaStore{}), evt)
+	if err != nil {
+		t.Fatalf("BuildInbound: %v", err)
+	}
+	if out.MediaFailure() != nil || out.Media == nil || out.Media.Key == "" {
+		t.Fatalf("a stored media must carry its key and no failure, got %+v %v", out.Media, out.MediaFailure())
 	}
 }
 
@@ -2522,10 +2522,9 @@ func TestBuildInboundTemplateMessageBecomesButtons(t *testing.T) {
 	}
 }
 
-func TestBuildInboundToleratedMediaFailureKeepsTheMessageWithoutAKey(t *testing.T) {
+func TestBuildInboundDownloadFailureKeepsTheMessageWithoutAKey(t *testing.T) {
 	store := &fakeMediaStore{}
 	deps := testDeps(fakeDownloader{err: errors.New("media gone from the cdn")}, nil, store)
-	deps.TolerateMediaFailure = true
 	evt := &events.Message{
 		Info:    baseInfo("wamid.image-gone", "5511999999999"),
 		Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/jpeg"), Caption: proto.String("foto antiga")}},
@@ -2533,7 +2532,10 @@ func TestBuildInboundToleratedMediaFailureKeepsTheMessageWithoutAKey(t *testing.
 
 	out, err := mapper.BuildInbound(context.Background(), deps, evt)
 	if err != nil {
-		t.Fatalf("a tolerated media failure must keep the message, got %v", err)
+		t.Fatalf("a media failure must keep the message, got %v", err)
+	}
+	if out.MediaFailure() == nil {
+		t.Fatal("the event must report that its media is missing")
 	}
 	if out.Type != "image" || out.Media == nil || out.Media.Key != "" || out.Media.MimeType != "image/jpeg" || out.Media.Caption != "foto antiga" {
 		t.Fatalf("the message must keep type, mime and caption without a key, got %+v %+v", out, out.Media)
@@ -2543,9 +2545,8 @@ func TestBuildInboundToleratedMediaFailureKeepsTheMessageWithoutAKey(t *testing.
 	}
 }
 
-func TestBuildInboundToleratedStoreFailureKeepsTheDocumentName(t *testing.T) {
+func TestBuildInboundStoreFailureKeepsTheDocumentName(t *testing.T) {
 	deps := testDeps(fakeDownloader{data: []byte("pdf")}, nil, &fakeMediaStore{err: errors.New("s3 down")})
-	deps.TolerateMediaFailure = true
 	evt := &events.Message{
 		Info:    baseInfo("wamid.doc-gone", "5511999999999"),
 		Message: &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{Mimetype: proto.String("application/pdf"), FileName: proto.String("contrato.pdf")}},
@@ -2553,7 +2554,10 @@ func TestBuildInboundToleratedStoreFailureKeepsTheDocumentName(t *testing.T) {
 
 	out, err := mapper.BuildInbound(context.Background(), deps, evt)
 	if err != nil {
-		t.Fatalf("a tolerated store failure must keep the message, got %v", err)
+		t.Fatalf("a store failure must keep the message, got %v", err)
+	}
+	if out.MediaFailure() == nil {
+		t.Fatal("the event must report that its media is missing")
 	}
 	if out.Type != "document" || out.Media == nil || out.Media.Key != "" || out.Media.Filename != "contrato.pdf" {
 		t.Fatalf("the document must keep its name without a key, got %+v", out.Media)
