@@ -62,8 +62,9 @@ func TestManagerDispatchesMessageEventWithChannelID(t *testing.T) {
 		evt       any
 	}
 	recv := make(chan received, 1)
-	mgr.OnEvent(func(channelID string, evt any) {
+	mgr.OnEvent(func(channelID string, evt any) bool {
 		recv <- received{channelID: channelID, evt: evt}
+		return true
 	})
 
 	jid := types.NewJID("15551234567", types.DefaultUserServer)
@@ -615,13 +616,13 @@ func TestManagerPairWithoutHistoryRestartsAPairingInFlightWithHistory(t *testing
 func countEventsOf(mgr *session.Manager, channelID string) func() int {
 	var mu sync.Mutex
 	seen := 0
-	mgr.OnEvent(func(id string, _ any) {
-		if id != channelID {
-			return
+	mgr.OnEvent(func(id string, _ any) bool {
+		if id == channelID {
+			mu.Lock()
+			seen++
+			mu.Unlock()
 		}
-		mu.Lock()
-		seen++
-		mu.Unlock()
+		return true
 	})
 	return func() int {
 		mu.Lock()
@@ -787,4 +788,27 @@ func TestManagerUnlinksAPairedChannelOnceWhenTwoImportsArriveTogether(t *testing
 		t.Fatalf("the unlinked device must stay silent after both imports, got %d events", seen)
 	}
 	close(fresh.qrFeed)
+}
+
+func TestManagerReportsAnUnhandledEventSoItIsNotAcknowledged(t *testing.T) {
+	fake := newFakeWAClient()
+	mgr := session.NewManager(func(string, *types.JID) (session.WAClient, error) {
+		return fake, nil
+	})
+	mgr.OnEvent(func(string, any) bool { return true })
+	mgr.OnEvent(func(_ string, evt any) bool {
+		_, isMessage := evt.(*events.Message)
+		return !isMessage
+	})
+
+	if err := mgr.Resume(context.Background(), "channel-ack", types.NewJID("15551234567", types.DefaultUserServer), false); err != nil {
+		t.Fatalf("Resume failed: %v", err)
+	}
+
+	if fake.emit(&events.Message{Info: types.MessageInfo{ID: "3EB0"}}) {
+		t.Fatal("an event a handler failed to keep must be reported as unhandled")
+	}
+	if !fake.emit(&events.Receipt{}) {
+		t.Fatal("an event every handler kept must be reported as handled")
+	}
 }

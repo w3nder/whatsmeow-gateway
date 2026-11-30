@@ -136,13 +136,12 @@ func buildOne(ctx context.Context, deps TranslateDeps, evt *events.Message, time
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, err := mapper.BuildInbound(ctx, mapper.InboundDeps{
-		Downloader:           deps.Source,
-		Resolver:             deps.Source,
-		Media:                deps.Media,
-		Secrets:              deps.Source,
-		ChannelID:            deps.ChannelID,
-		TenantID:             deps.TenantID,
-		TolerateMediaFailure: true,
+		Downloader: deps.Source,
+		Resolver:   deps.Source,
+		Media:      deps.Media,
+		Secrets:    deps.Source,
+		ChannelID:  deps.ChannelID,
+		TenantID:   deps.TenantID,
 	}, evt)
 	if err != nil || out.ChangesAnotherMessage() {
 		return mapper.InboundEvent{}, false

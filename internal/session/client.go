@@ -41,6 +41,8 @@ type WAClient interface {
 	BuildReaction(chat, sender types.JID, id types.MessageID, reaction string) *waE2E.Message
 	Upload(ctx context.Context, data []byte, mt whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
 	Download(ctx context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error)
+	DownloadMediaWithPath(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, mediaType whatsmeow.MediaType) ([]byte, error)
+	SendMediaRetryReceipt(ctx context.Context, info *types.MessageInfo, mediaKey []byte) error
 	DownloadHistory(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error)
 	ReleaseHistory(ctx context.Context, notif *waE2E.HistorySyncNotification) error
 	ParseWebMessage(chat types.JID, msg *waWeb.WebMessageInfo) (*events.Message, error)
@@ -62,7 +64,7 @@ type WAClient interface {
 	SetGroupPhoto(ctx context.Context, jid types.JID, jpeg []byte) (string, error)
 	UpdateGroupParticipants(ctx context.Context, jid types.JID, participants []types.JID, change whatsmeow.ParticipantChange) ([]types.GroupParticipant, error)
 	GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error)
-	AddEventHandler(handler func(any)) uint32
+	AddEventHandler(handler func(any) bool) uint32
 	Calls() call.Caller
 	Disconnect()
 	Logout(ctx context.Context) error
@@ -76,6 +78,7 @@ type waClient struct {
 func NewWAClient(channelID string, device *store.Device, log waLog.Logger, slogger *slog.Logger) WAClient {
 	client := whatsmeow.NewClient(device, log)
 	ConfigureAutoReconnect(client)
+	ConfigureDurableAck(client)
 
 	caller := newCallerAdapter(meowcaller.NewClient(client, meowcaller.WithLogger(logging.NewCallLogger(slogger, channelID))))
 
@@ -91,6 +94,11 @@ func ConfigureAutoReconnect(client *whatsmeow.Client) {
 		}
 		return true
 	}
+}
+
+func ConfigureDurableAck(client *whatsmeow.Client) {
+	client.SynchronousAck = true
+	client.EnableDecryptedEventBuffer = true
 }
 
 func TakeOverHistory(client *whatsmeow.Client) {
@@ -164,6 +172,14 @@ func (w *waClient) Upload(ctx context.Context, data []byte, mt whatsmeow.MediaTy
 
 func (w *waClient) Download(ctx context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error) {
 	return w.client.Download(ctx, msg)
+}
+
+func (w *waClient) DownloadMediaWithPath(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, mediaType whatsmeow.MediaType) ([]byte, error) {
+	return w.client.DownloadMediaWithPath(ctx, directPath, encFileHash, fileHash, mediaKey, mediaType, "", false)
+}
+
+func (w *waClient) SendMediaRetryReceipt(ctx context.Context, info *types.MessageInfo, mediaKey []byte) error {
+	return w.client.SendMediaRetryReceipt(ctx, info, mediaKey)
 }
 
 func (w *waClient) DownloadHistory(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) {
@@ -270,8 +286,8 @@ func (w *waClient) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, err
 	return w.client.GetJoinedGroups(ctx)
 }
 
-func (w *waClient) AddEventHandler(handler func(any)) uint32 {
-	return w.client.AddEventHandler(handler)
+func (w *waClient) AddEventHandler(handler func(any) bool) uint32 {
+	return w.client.AddEventHandlerWithSuccessStatus(handler)
 }
 
 func (w *waClient) Calls() call.Caller {

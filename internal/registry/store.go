@@ -94,6 +94,11 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		return nil, fmt.Errorf("registry: add columns to gateway_history_imports: %w", err)
 	}
 
+	if _, err := pool.Exec(ctx, createPendingInboundTableSQL); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("registry: create gateway_pending_inbound table: %w", err)
+	}
+
 	return &Store{pool: pool}, nil
 }
 
@@ -163,7 +168,8 @@ func (s *Store) Get(ctx context.Context, channelID string) (ChannelSession, bool
 
 func (s *Store) Delete(ctx context.Context, channelID string) error {
 	if _, err := s.pool.Exec(ctx,
-		`WITH ended AS (DELETE FROM gateway_history_imports WHERE channel_id = $1)
+		`WITH ended AS (DELETE FROM gateway_history_imports WHERE channel_id = $1),
+		 dropped AS (DELETE FROM gateway_pending_inbound WHERE channel_id = $1)
 		 DELETE FROM gateway_channel_sessions WHERE channel_id = $1`,
 		channelID,
 	); err != nil {

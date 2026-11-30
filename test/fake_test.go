@@ -60,7 +60,7 @@ type fakeWAClient struct {
 	logoutGate    chan struct{}
 	logoutEntered int
 
-	handlers          []func(any)
+	handlers          []func(any) bool
 	historyChunk      *waHistorySync.HistorySync
 	historyTakenOver  bool
 	takeOverAtConnect int
@@ -239,6 +239,14 @@ func (f *fakeWAClient) Upload(ctx context.Context, data []byte, mt whatsmeow.Med
 
 func (f *fakeWAClient) Download(ctx context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error) {
 	return nil, nil
+}
+
+func (f *fakeWAClient) DownloadMediaWithPath(context.Context, string, []byte, []byte, []byte, whatsmeow.MediaType) ([]byte, error) {
+	return nil, nil
+}
+
+func (f *fakeWAClient) SendMediaRetryReceipt(context.Context, *types.MessageInfo, []byte) error {
+	return nil
 }
 
 func (f *fakeWAClient) PNForLID(ctx context.Context, lid types.JID) (types.JID, bool, error) {
@@ -446,7 +454,7 @@ func (f *fakeWAClient) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo,
 	return out, f.groupErr
 }
 
-func (f *fakeWAClient) AddEventHandler(handler func(any)) uint32 {
+func (f *fakeWAClient) AddEventHandler(handler func(any) bool) uint32 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.handlers = append(f.handlers, handler)
@@ -577,14 +585,16 @@ func (f *fakeWAClient) connectCallCount() int {
 	return f.connectCalls
 }
 
-func (f *fakeWAClient) emit(evt any) {
+func (f *fakeWAClient) emit(evt any) bool {
 	f.mu.Lock()
-	handlers := append([]func(any){}, f.handlers...)
+	handlers := append([]func(any) bool{}, f.handlers...)
 	f.mu.Unlock()
 
+	handled := true
 	for _, h := range handlers {
-		h(evt)
+		handled = h(evt) && handled
 	}
+	return handled
 }
 
 func (f *fakeWAClient) TakeOverHistory() {

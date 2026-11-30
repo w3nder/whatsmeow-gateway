@@ -5,11 +5,20 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+)
+
+const (
+	codeConcurrentObjectUpdate = "ConcurrentObjectUpdate"
+	maxAttempts                = 8
+	maxBackoff                 = 10 * time.Second
 )
 
 type S3Config struct {
@@ -26,11 +35,16 @@ type S3Store struct {
 }
 
 func NewS3Store(ctx context.Context, cfg S3Config) (*S3Store, error) {
+	return newS3Store(ctx, cfg, retry.NewExponentialJitterBackoff(maxBackoff))
+}
+
+func newS3Store(ctx context.Context, cfg S3Config, backoff retry.BackoffDelayer) (*S3Store, error) {
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx,
 		awsconfig.WithRegion(cfg.Region),
 		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, "")),
 		awsconfig.WithRequestChecksumCalculation(aws.RequestChecksumCalculationWhenRequired),
 		awsconfig.WithResponseChecksumValidation(aws.ResponseChecksumValidationWhenRequired),
+		awsconfig.WithRetryer(func() aws.Retryer { return newRetryer(backoff) }),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("media: load aws config: %w", err)
@@ -44,6 +58,17 @@ func NewS3Store(ctx context.Context, cfg S3Config) (*S3Store, error) {
 	})
 
 	return &S3Store{client: client, bucket: cfg.Bucket}, nil
+}
+
+func newRetryer(backoff retry.BackoffDelayer) aws.Retryer {
+	return retry.NewStandard(func(o *retry.StandardOptions) {
+		o.MaxAttempts = maxAttempts
+		o.Backoff = backoff
+		o.RateLimiter = ratelimit.None
+		o.Retryables = append([]retry.IsErrorRetryable{
+			retry.RetryableErrorCode{Codes: map[string]struct{}{codeConcurrentObjectUpdate: {}}},
+		}, o.Retryables...)
+	})
 }
 
 func (s *S3Store) PutStream(ctx context.Context, key, mime string, r io.Reader) error {
