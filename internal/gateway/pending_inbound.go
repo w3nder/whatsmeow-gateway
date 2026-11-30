@@ -21,7 +21,17 @@ const (
 	pendingLease           = 15 * time.Minute
 	pendingBatch           = 20
 	pendingPublishRetryCap = time.Minute
+	liveInboundGrace       = time.Minute
 )
+
+type pendingInboundStore interface {
+	SavePendingInbound(ctx context.Context, p registry.PendingInbound, retryAt time.Time) error
+	ClaimPendingInbound(ctx context.Context, channelIDs []string, lease time.Duration, limit int) ([]registry.PendingInbound, error)
+	RetryPendingInbound(ctx context.Context, channelID, messageID string, delivered bool, retryAt time.Time) error
+	DeletePendingInbound(ctx context.Context, channelID, messageID string) error
+}
+
+var errNotPublished = errors.New("gateway: inbound event not published")
 
 var pendingMediaDelays = []time.Duration{
 	5 * time.Second,
@@ -34,7 +44,7 @@ var pendingMediaDelays = []time.Duration{
 	6 * time.Hour,
 }
 
-func encodePending(channelID, tenantID string, evt *events.Message, delivered bool) (registry.PendingInbound, error) {
+func encodePending(channelID, tenantID string, evt *events.Message) (registry.PendingInbound, error) {
 	info, err := json.Marshal(evt.Info)
 	if err != nil {
 		return registry.PendingInbound{}, fmt.Errorf("gateway: encode message info: %w", err)
@@ -49,7 +59,6 @@ func encodePending(channelID, tenantID string, evt *events.Message, delivered bo
 		TenantID:  tenantID,
 		Info:      info,
 		Message:   message,
-		Delivered: delivered,
 	}, nil
 }
 
@@ -64,15 +73,14 @@ func decodePending(p registry.PendingInbound) (*events.Message, error) {
 	return evt, nil
 }
 
-func nextPendingDelay(attempts int, delivered bool) (time.Duration, bool) {
-	next := attempts + 1
-	if !delivered {
-		return min(pendingMediaDelays[min(next, len(pendingMediaDelays)-1)], pendingPublishRetryCap), true
+func nextPendingDelay(attempts int, err error) (time.Duration, bool) {
+	if errors.Is(err, errNotPublished) {
+		return min(pendingMediaDelays[min(attempts, len(pendingMediaDelays)-1)], pendingPublishRetryCap), true
 	}
-	if next >= len(pendingMediaDelays) {
+	if attempts >= len(pendingMediaDelays) {
 		return 0, false
 	}
-	return pendingMediaDelays[next], true
+	return pendingMediaDelays[attempts], true
 }
 
 type inboundRecovery struct {
@@ -93,19 +101,9 @@ func (r inboundRecovery) attempt(channelID string, evt *events.Message, delivere
 		return true, mediaErr
 	}
 	if err := r.publish(channelID, inbound); err != nil {
-		return delivered, err
+		return delivered, fmt.Errorf("%w: %w", errNotPublished, err)
 	}
 	return true, mediaErr
-}
-
-func (g *gateway) savePendingInbound(channelID string, evt *events.Message, delivered bool) {
-	p, err := encodePending(channelID, g.tenantFor(channelID), evt, delivered)
-	if err == nil {
-		err = g.registry.SavePendingInbound(g.workCtx, p, time.Now().Add(pendingMediaDelays[0]))
-	}
-	if err != nil {
-		g.logger.Error("gateway: save pending inbound", "channel_id", channelID, "message_id", evt.Info.ID, "delivered", delivered, "error", err)
-	}
 }
 
 func (g *gateway) runPendingInbound(ctx context.Context) {
@@ -126,7 +124,7 @@ func (g *gateway) drainPendingInbound(ctx context.Context) {
 	if len(channels) == 0 {
 		return
 	}
-	claimed, err := g.registry.ClaimPendingInbound(ctx, channels, pendingLease, pendingBatch)
+	claimed, err := g.pending.ClaimPendingInbound(ctx, channels, pendingLease, pendingBatch)
 	if err != nil {
 		g.logger.Error("gateway: claim pending inbound", "error", err)
 		return
@@ -152,28 +150,32 @@ func (g *gateway) retryPendingInbound(p registry.PendingInbound) {
 		return
 	}
 
-	recovery := inboundRecovery{build: g.rebuildInbound, publish: g.publishInbound}
+	g.settlePendingInbound(p, evt, g.rebuildInbound)
+}
+
+func (g *gateway) settlePendingInbound(p registry.PendingInbound, evt *events.Message, build func(channelID string, evt *events.Message) (mapper.InboundEvent, error)) {
+	logger := g.logger.With("channel_id", p.ChannelID, "message_id", p.MessageID, "attempt", p.Attempts+1)
+	recovery := inboundRecovery{build: build, publish: g.publishInbound}
 	delivered, err := recovery.attempt(p.ChannelID, evt, p.Delivered)
 	if err == nil {
-		logger.Info("gateway: pending inbound delivered with its media")
 		g.finishPendingInbound(p)
 		return
 	}
 
-	delay, ok := nextPendingDelay(p.Attempts, delivered)
+	delay, ok := nextPendingDelay(p.Attempts, err)
 	if !ok {
-		logger.Error("gateway: inbound media lost after every retry", "error", err)
+		logger.Error("gateway: inbound event given up after every retry", "delivered", delivered, "error", err)
 		g.finishPendingInbound(p)
 		return
 	}
-	logger.Warn("gateway: pending inbound retry failed", "delivered", delivered, "retry_in", delay, "error", err)
-	if err := g.registry.RetryPendingInbound(g.workCtx, p.ChannelID, p.MessageID, delivered, time.Now().Add(delay)); err != nil {
+	logger.Warn("gateway: inbound event kept to retry", "delivered", delivered, "retry_in", delay, "error", err)
+	if err := g.pending.RetryPendingInbound(g.workCtx, p.ChannelID, p.MessageID, delivered, time.Now().Add(delay)); err != nil {
 		logger.Error("gateway: reschedule pending inbound", "error", err)
 	}
 }
 
 func (g *gateway) finishPendingInbound(p registry.PendingInbound) {
-	if err := g.registry.DeletePendingInbound(g.workCtx, p.ChannelID, p.MessageID); err != nil {
+	if err := g.pending.DeletePendingInbound(g.workCtx, p.ChannelID, p.MessageID); err != nil {
 		g.logger.Error("gateway: delete pending inbound", "channel_id", p.ChannelID, "message_id", p.MessageID, "error", err)
 	}
 }

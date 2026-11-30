@@ -64,7 +64,7 @@ type WAClient interface {
 	SetGroupPhoto(ctx context.Context, jid types.JID, jpeg []byte) (string, error)
 	UpdateGroupParticipants(ctx context.Context, jid types.JID, participants []types.JID, change whatsmeow.ParticipantChange) ([]types.GroupParticipant, error)
 	GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error)
-	AddEventHandler(handler func(any)) uint32
+	AddEventHandler(handler func(any) bool) uint32
 	Calls() call.Caller
 	Disconnect()
 	Logout(ctx context.Context) error
@@ -78,6 +78,7 @@ type waClient struct {
 func NewWAClient(channelID string, device *store.Device, log waLog.Logger, slogger *slog.Logger) WAClient {
 	client := whatsmeow.NewClient(device, log)
 	ConfigureAutoReconnect(client)
+	ConfigureDurableAck(client)
 
 	caller := newCallerAdapter(meowcaller.NewClient(client, meowcaller.WithLogger(logging.NewCallLogger(slogger, channelID))))
 
@@ -93,6 +94,11 @@ func ConfigureAutoReconnect(client *whatsmeow.Client) {
 		}
 		return true
 	}
+}
+
+func ConfigureDurableAck(client *whatsmeow.Client) {
+	client.SynchronousAck = true
+	client.EnableDecryptedEventBuffer = true
 }
 
 func TakeOverHistory(client *whatsmeow.Client) {
@@ -280,8 +286,8 @@ func (w *waClient) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, err
 	return w.client.GetJoinedGroups(ctx)
 }
 
-func (w *waClient) AddEventHandler(handler func(any)) uint32 {
-	return w.client.AddEventHandler(handler)
+func (w *waClient) AddEventHandler(handler func(any) bool) uint32 {
+	return w.client.AddEventHandlerWithSuccessStatus(handler)
 }
 
 func (w *waClient) Calls() call.Caller {

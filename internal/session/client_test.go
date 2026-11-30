@@ -153,7 +153,7 @@ func (f *recordingClient) GetJoinedGroups(ctx context.Context) ([]*types.GroupIn
 	return nil, nil
 }
 
-func (f *recordingClient) AddEventHandler(handler func(any)) uint32 {
+func (f *recordingClient) AddEventHandler(handler func(any) bool) uint32 {
 	return 0
 }
 

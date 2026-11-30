@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,7 +89,24 @@ func TestIgnoredByListenGroupsFollowsTheChannelOption(t *testing.T) {
 	}
 }
 
-func newListenTestGateway(logs *bytes.Buffer, settings *channelsettings.Map) *gateway {
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func newListenTestGateway(logs *syncBuffer, settings *channelsettings.Map) *gateway {
 	return &gateway{
 		settings: settings,
 		logger:   slog.New(slog.NewTextHandler(logs, nil)),
@@ -96,11 +114,13 @@ func newListenTestGateway(logs *bytes.Buffer, settings *channelsettings.Map) *ga
 			return nil, errors.New("no client in this test")
 		}),
 		tenantByChannel: map[string]string{},
+		lanes:           newChannelLanes(),
+		pending:         &memoryPending{},
 	}
 }
 
 func TestHandleSessionEventDropsGroupEventsBeforeMappingWhenTheChannelDoesNotListen(t *testing.T) {
-	var logs bytes.Buffer
+	var logs syncBuffer
 	settings := channelsettings.NewMap()
 	settings.Set("channel-1", channelsettings.Settings{ListenGroups: false, ReceiveCalls: true})
 	g := newListenTestGateway(&logs, settings)
@@ -115,7 +135,7 @@ func TestHandleSessionEventDropsGroupEventsBeforeMappingWhenTheChannelDoesNotLis
 }
 
 func TestHandleSessionEventKeepsGroupMessagesWhenTheChannelListens(t *testing.T) {
-	var logs bytes.Buffer
+	var logs syncBuffer
 	g := newListenTestGateway(&logs, channelsettings.NewMap())
 
 	g.handleSessionEvent("channel-1", groupMessage())
@@ -126,7 +146,7 @@ func TestHandleSessionEventKeepsGroupMessagesWhenTheChannelListens(t *testing.T)
 }
 
 func TestHandleSessionEventKeepsPrivateMessagesOnAChannelThatDoesNotListenToGroups(t *testing.T) {
-	var logs bytes.Buffer
+	var logs syncBuffer
 	settings := channelsettings.NewMap()
 	settings.Set("channel-1", channelsettings.Settings{ListenGroups: false, ReceiveCalls: true})
 	g := newListenTestGateway(&logs, settings)

@@ -98,7 +98,7 @@ type Manager struct {
 	locks    map[string]*channelLock
 
 	handlersMu     sync.RWMutex
-	handlers       []func(channelID string, evt any)
+	handlers       []func(channelID string, evt any) bool
 	unlinkHandlers []func(channelID string)
 }
 
@@ -112,7 +112,7 @@ func NewManager(factory ClientFactory) *Manager {
 	}
 }
 
-func (m *Manager) OnEvent(handler func(channelID string, evt any)) {
+func (m *Manager) OnEvent(handler func(channelID string, evt any) bool) {
 	m.handlersMu.Lock()
 	defer m.handlersMu.Unlock()
 	m.handlers = append(m.handlers[:len(m.handlers):len(m.handlers)], handler)
@@ -503,14 +503,14 @@ func (m *Manager) Resume(ctx context.Context, channelID string, jid types.JID, i
 
 func (m *Manager) register(channelID string, c WAClient) {
 	muted := &atomic.Bool{}
-	c.AddEventHandler(func(evt any) {
+	c.AddEventHandler(func(evt any) bool {
 		if muted.Load() {
-			return
+			return true
 		}
 		if _, ok := evt.(*events.LoggedOut); ok {
 			go m.drop(channelID, c)
 		}
-		m.dispatch(channelID, evt)
+		return m.dispatch(channelID, evt)
 	})
 
 	m.sessions[channelID] = c
@@ -579,12 +579,14 @@ func (m *Manager) drop(channelID string, c WAClient) {
 	c.Disconnect()
 }
 
-func (m *Manager) dispatch(channelID string, evt any) {
+func (m *Manager) dispatch(channelID string, evt any) bool {
 	m.handlersMu.RLock()
 	handlers := m.handlers
 	m.handlersMu.RUnlock()
 
+	handled := true
 	for _, h := range handlers {
-		h(channelID, evt)
+		handled = h(channelID, evt) && handled
 	}
+	return handled
 }

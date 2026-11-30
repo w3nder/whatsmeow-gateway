@@ -84,6 +84,8 @@ type gateway struct {
 	loggedOut sync.Map
 
 	mediaRetries *mediaRetries
+	lanes        *channelLanes
+	pending      pendingInboundStore
 }
 
 const (
@@ -114,6 +116,8 @@ func Run(ctx context.Context, deps Deps) error {
 		workCtx:              context.WithoutCancel(ctx),
 		tenantByChannel:      make(map[string]string),
 		mediaRetries:         newMediaRetries(),
+		lanes:                newChannelLanes(),
+		pending:              deps.Registry,
 	}
 	importer, err := history.NewImporter(g.workCtx, deps.Registry, deps.Publisher, deps.MediaStore, history.DefaultLimits(), deps.Logger)
 	if err != nil {
@@ -754,21 +758,21 @@ func (g *gateway) ensureChannelConnected(ctx context.Context, channelID string) 
 	return g.manager.EnsureConnected(channelID)
 }
 
-func (g *gateway) handleSessionEvent(channelID string, evt any) {
+func (g *gateway) handleSessionEvent(channelID string, evt any) bool {
 	if reason, dead := callsAreDead(evt); dead {
 		g.calls.AbortChannel(g.workCtx, channelID, reason)
 	}
 
 	if g.ignoredByListenGroups(channelID, evt) {
-		return
+		return true
 	}
 
 	switch e := evt.(type) {
 	case *events.Message:
 		if notif := historyNotification(e); notif != nil && g.acceptHistory(channelID, notif) {
-			return
+			return true
 		}
-		g.handleInboundMessage(channelID, e)
+		return g.handleInboundMessage(channelID, e)
 	case *events.Receipt:
 		g.handleReceipt(channelID, e)
 	case *events.MediaRetry:
@@ -786,6 +790,7 @@ func (g *gateway) handleSessionEvent(channelID string, evt any) {
 	default:
 		g.handleConnectionEvent(channelID, evt)
 	}
+	return true
 }
 
 func (g *gateway) handleCallSignal(channelID string, evt any) {
@@ -896,7 +901,7 @@ func (g *gateway) publishChannelStatus(channelID, status, reason string) {
 	}
 }
 
-func (g *gateway) handleInboundMessage(channelID string, evt *events.Message) {
+func (g *gateway) handleInboundMessage(channelID string, evt *events.Message) bool {
 	g.logger.Info("gateway: inbound event received",
 		"channel_id", channelID,
 		"message_id", evt.Info.ID,
@@ -904,33 +909,26 @@ func (g *gateway) handleInboundMessage(channelID string, evt *events.Message) {
 		"push_name", evt.Info.PushName,
 		"from_me", evt.Info.IsFromMe)
 
+	p, err := encodePending(channelID, g.tenantFor(channelID), evt)
+	if err == nil {
+		err = g.pending.SavePendingInbound(g.workCtx, p, time.Now().Add(liveInboundGrace))
+	}
+	if err != nil {
+		g.logger.Error("gateway: keep inbound event, leaving it unacknowledged for WhatsApp to deliver again",
+			"channel_id", channelID, "message_id", evt.Info.ID, "error", err)
+		return false
+	}
+
+	g.lanes.run(channelID, func() { g.settlePendingInbound(p, evt, g.buildLiveInbound) })
+	return true
+}
+
+func (g *gateway) buildLiveInbound(channelID string, evt *events.Message) (mapper.InboundEvent, error) {
 	client, err := g.waClientFor(channelID)
 	if err != nil {
-		g.logger.Error("gateway: resolve client for inbound event", "channel_id", channelID, "message_id", evt.Info.ID, "error", err)
-		return
+		return mapper.InboundEvent{}, fmt.Errorf("gateway: resolve client for inbound event: %w", err)
 	}
-
-	inbound, err := g.buildInbound(channelID, evt, client, client)
-	if err != nil {
-		if errors.Is(err, mapper.ErrSkip) {
-			g.logger.Info("gateway: skip non-content inbound event", "channel_id", channelID, "message_id", evt.Info.ID)
-			return
-		}
-		g.logger.Error("gateway: build inbound event", "channel_id", channelID, "message_id", evt.Info.ID, "error", err)
-		return
-	}
-
-	if err := g.publishInbound(channelID, inbound); err != nil {
-		g.logger.Error("gateway: publish inbound event, keeping it to publish again", "channel_id", channelID, "message_id", evt.Info.ID, "error", err)
-		g.savePendingInbound(channelID, evt, false)
-		return
-	}
-
-	if mediaErr := inbound.MediaFailure(); mediaErr != nil {
-		g.logger.Warn("gateway: inbound media not stored, published without it and kept to retry",
-			"channel_id", channelID, "message_id", evt.Info.ID, "error", mediaErr)
-		g.savePendingInbound(channelID, evt, true)
-	}
+	return g.buildInbound(channelID, evt, client, client)
 }
 
 func (g *gateway) buildInbound(channelID string, evt *events.Message, client session.WAClient, dl mapper.Downloader) (mapper.InboundEvent, error) {

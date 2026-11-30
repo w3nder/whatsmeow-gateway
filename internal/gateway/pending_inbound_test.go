@@ -3,6 +3,10 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,7 +16,10 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/w3nder/whatsmeow-gateway/internal/channelsettings"
 	"github.com/w3nder/whatsmeow-gateway/internal/mapper"
+	"github.com/w3nder/whatsmeow-gateway/internal/registry"
+	"github.com/w3nder/whatsmeow-gateway/internal/session"
 )
 
 type flakyDownloader struct {
@@ -125,14 +132,16 @@ func TestRecoveryKeepsAMessageThatCouldNotBePublished(t *testing.T) {
 
 	delivered, err := newRecovery(&flakyDownloader{}, pub).attempt("chan-a", imageEvent(), false)
 
-	if delivered || err == nil {
+	if delivered || !errors.Is(err, errNotPublished) {
 		t.Fatalf("a refused publish must stay undelivered, got delivered=%v err=%v", delivered, err)
 	}
 }
 
 func TestRecoveryFinishesAMessageThatNoLongerProducesAnEvent(t *testing.T) {
 	recovery := inboundRecovery{
-		build: func(string, *events.Message) (mapper.InboundEvent, error) { return mapper.InboundEvent{}, mapper.ErrSkip },
+		build: func(string, *events.Message) (mapper.InboundEvent, error) {
+			return mapper.InboundEvent{}, mapper.ErrSkip
+		},
 	}
 
 	if _, err := recovery.attempt("chan-a", imageEvent(), false); err != nil {
@@ -141,20 +150,22 @@ func TestRecoveryFinishesAMessageThatNoLongerProducesAnEvent(t *testing.T) {
 }
 
 func TestNextPendingDelayGivesUpOnMediaOnlyAfterTheWholeSchedule(t *testing.T) {
-	for attempts := 0; attempts < len(pendingMediaDelays)-1; attempts++ {
-		delay, ok := nextPendingDelay(attempts, true)
-		if !ok || delay != pendingMediaDelays[attempts+1] {
-			t.Fatalf("attempt %d: expected %v, got %v ok=%v", attempts, pendingMediaDelays[attempts+1], delay, ok)
+	mediaErr := errors.New("media download failed")
+	for attempts := range pendingMediaDelays {
+		delay, ok := nextPendingDelay(attempts, mediaErr)
+		if !ok || delay != pendingMediaDelays[attempts] {
+			t.Fatalf("attempt %d: expected %v, got %v ok=%v", attempts, pendingMediaDelays[attempts], delay, ok)
 		}
 	}
-	if _, ok := nextPendingDelay(len(pendingMediaDelays)-1, true); ok {
+	if _, ok := nextPendingDelay(len(pendingMediaDelays), mediaErr); ok {
 		t.Fatal("the media retries must end after the last scheduled attempt")
 	}
 }
 
-func TestNextPendingDelayNeverGivesUpOnAnUndeliveredMessage(t *testing.T) {
+func TestNextPendingDelayNeverGivesUpOnAnUnpublishedEvent(t *testing.T) {
+	notPublished := fmt.Errorf("%w: broker down", errNotPublished)
 	for _, attempts := range []int{0, len(pendingMediaDelays), 1000} {
-		delay, ok := nextPendingDelay(attempts, false)
+		delay, ok := nextPendingDelay(attempts, notPublished)
 		if !ok || delay > pendingPublishRetryCap {
 			t.Fatalf("attempt %d: an undelivered message must be retried within %v, got %v ok=%v", attempts, pendingPublishRetryCap, delay, ok)
 		}
@@ -164,11 +175,11 @@ func TestNextPendingDelayNeverGivesUpOnAnUndeliveredMessage(t *testing.T) {
 func TestPendingInboundSurvivesEncoding(t *testing.T) {
 	evt := imageEvent()
 
-	p, err := encodePending("chan-a", "tenant-1", evt, true)
+	p, err := encodePending("chan-a", "tenant-1", evt)
 	if err != nil {
 		t.Fatalf("encodePending: %v", err)
 	}
-	if p.ChannelID != "chan-a" || p.TenantID != "tenant-1" || p.MessageID != evt.Info.ID || !p.Delivered {
+	if p.ChannelID != "chan-a" || p.TenantID != "tenant-1" || p.MessageID != evt.Info.ID || p.Delivered {
 		t.Fatalf("unexpected pending row: %+v", p)
 	}
 	got, err := decodePending(p)
@@ -181,5 +192,87 @@ func TestPendingInboundSurvivesEncoding(t *testing.T) {
 	}
 	if !proto.Equal(got.Message, evt.Message) {
 		t.Fatalf("message changed on the way: %v", got.Message)
+	}
+}
+
+type memoryPending struct {
+	mu        sync.Mutex
+	saveErr   error
+	saved     []registry.PendingInbound
+	saveAt    []time.Time
+	retried   chan bool
+	deletions int
+}
+
+func (m *memoryPending) SavePendingInbound(_ context.Context, p registry.PendingInbound, retryAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.saved = append(m.saved, p)
+	m.saveAt = append(m.saveAt, retryAt)
+	return nil
+}
+
+func (m *memoryPending) ClaimPendingInbound(context.Context, []string, time.Duration, int) ([]registry.PendingInbound, error) {
+	return nil, nil
+}
+
+func (m *memoryPending) RetryPendingInbound(_ context.Context, _, _ string, delivered bool, _ time.Time) error {
+	if m.retried != nil {
+		m.retried <- delivered
+	}
+	return nil
+}
+
+func (m *memoryPending) DeletePendingInbound(context.Context, string, string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deletions++
+	return nil
+}
+
+func newInboundTestGateway(pending *memoryPending) *gateway {
+	return &gateway{
+		settings: channelsettings.NewMap(),
+		logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		manager: session.NewManager(func(string, *types.JID) (session.WAClient, error) {
+			return nil, errors.New("no client in this test")
+		}),
+		tenantByChannel: map[string]string{"chan-a": "tenant-1"},
+		lanes:           newChannelLanes(),
+		pending:         pending,
+	}
+}
+
+func TestInboundMessageIsAcknowledgedOnlyOnceItIsKept(t *testing.T) {
+	pending := &memoryPending{retried: make(chan bool, 1)}
+	before := time.Now()
+
+	if !newInboundTestGateway(pending).handleSessionEvent("chan-a", imageEvent()) {
+		t.Fatal("a kept message must be acknowledged")
+	}
+	if len(pending.saved) != 1 || pending.saved[0].MessageID != "3EB0783DAB88480483639B" || pending.saved[0].TenantID != "tenant-1" || pending.saved[0].Delivered {
+		t.Fatalf("the message must be kept undelivered for its tenant, got %+v", pending.saved)
+	}
+	if !pending.saveAt[0].After(before.Add(liveInboundGrace - time.Second)) {
+		t.Fatalf("the background retry must wait for the live delivery, got %v", pending.saveAt[0])
+	}
+	select {
+	case delivered := <-pending.retried:
+		if delivered {
+			t.Fatal("a message that could not be built must stay undelivered")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the live delivery never ran")
+	}
+}
+
+func TestInboundMessageIsLeftUnacknowledgedWhenItCannotBeKept(t *testing.T) {
+	pending := &memoryPending{saveErr: errors.New("postgres down")}
+
+	if newInboundTestGateway(pending).handleSessionEvent("chan-a", imageEvent()) {
+		t.Fatal("a message that could not be kept must stay unacknowledged so WhatsApp delivers it again")
 	}
 }
