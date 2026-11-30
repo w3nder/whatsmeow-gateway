@@ -59,6 +59,14 @@ func (c *identityClient) Upload(context.Context, []byte, whatsmeow.MediaType) (w
 func (c *identityClient) Download(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
 	return nil, nil
 }
+
+func (c *identityClient) DownloadMediaWithPath(context.Context, string, []byte, []byte, []byte, whatsmeow.MediaType) ([]byte, error) {
+	return nil, nil
+}
+
+func (c *identityClient) SendMediaRetryReceipt(context.Context, *types.MessageInfo, []byte) error {
+	return nil
+}
 func (c *identityClient) PNForLID(context.Context, types.JID) (types.JID, bool, error) {
 	return types.JID{}, false, nil
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -420,6 +422,12 @@ func (m *Manager) Send(ctx context.Context, channelID string, to types.JID, msg 
 
 func (m *Manager) Client(channelID string) (WAClient, error) {
 	return m.session(channelID)
+}
+
+func (m *Manager) Channels() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Collect(maps.Keys(m.sessions))
 }
 
 func (m *Manager) DisconnectAll() {

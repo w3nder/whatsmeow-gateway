@@ -81,6 +81,14 @@ func (f *recordingClient) Download(ctx context.Context, msg whatsmeow.Downloadab
 	return nil, nil
 }
 
+func (f *recordingClient) DownloadMediaWithPath(context.Context, string, []byte, []byte, []byte, whatsmeow.MediaType) ([]byte, error) {
+	return nil, nil
+}
+
+func (f *recordingClient) SendMediaRetryReceipt(context.Context, *types.MessageInfo, []byte) error {
+	return nil
+}
+
 func (f *recordingClient) PNForLID(ctx context.Context, lid types.JID) (types.JID, bool, error) {
 	return types.JID{}, false, nil
 }

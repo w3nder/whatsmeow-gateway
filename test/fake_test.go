@@ -241,6 +241,14 @@ func (f *fakeWAClient) Download(ctx context.Context, msg whatsmeow.DownloadableM
 	return nil, nil
 }
 
+func (f *fakeWAClient) DownloadMediaWithPath(context.Context, string, []byte, []byte, []byte, whatsmeow.MediaType) ([]byte, error) {
+	return nil, nil
+}
+
+func (f *fakeWAClient) SendMediaRetryReceipt(context.Context, *types.MessageInfo, []byte) error {
+	return nil
+}
+
 func (f *fakeWAClient) PNForLID(ctx context.Context, lid types.JID) (types.JID, bool, error) {
 	return types.JID{}, false, nil
 }

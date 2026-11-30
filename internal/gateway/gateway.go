@@ -82,6 +82,8 @@ type gateway struct {
 	tenantByChannel map[string]string
 
 	loggedOut sync.Map
+
+	mediaRetries *mediaRetries
 }
 
 const (
@@ -111,6 +113,7 @@ func Run(ctx context.Context, deps Deps) error {
 		logger:               deps.Logger,
 		workCtx:              context.WithoutCancel(ctx),
 		tenantByChannel:      make(map[string]string),
+		mediaRetries:         newMediaRetries(),
 	}
 	importer, err := history.NewImporter(g.workCtx, deps.Registry, deps.Publisher, deps.MediaStore, history.DefaultLimits(), deps.Logger)
 	if err != nil {
@@ -251,6 +254,7 @@ func (g *gateway) run(ctx context.Context) error {
 	g.manager.OnUnlink(g.forgetUnlinkedDevice)
 
 	g.resumeOwnedSessions(ctx)
+	go g.runPendingInbound(ctx)
 
 	if err := g.consumer.StartPair(ctx, g.PairHandler); err != nil {
 		g.closeConsumerForFailedBoot()
@@ -767,6 +771,8 @@ func (g *gateway) handleSessionEvent(channelID string, evt any) {
 		g.handleInboundMessage(channelID, e)
 	case *events.Receipt:
 		g.handleReceipt(channelID, e)
+	case *events.MediaRetry:
+		g.mediaRetries.deliver(channelID, e)
 	case *events.GroupInfo:
 		g.handleGroupInfo(channelID, e)
 	case *events.LoggedOut:
@@ -898,7 +904,13 @@ func (g *gateway) handleInboundMessage(channelID string, evt *events.Message) {
 		"push_name", evt.Info.PushName,
 		"from_me", evt.Info.IsFromMe)
 
-	inbound, err := g.buildInbound(channelID, evt)
+	client, err := g.waClientFor(channelID)
+	if err != nil {
+		g.logger.Error("gateway: resolve client for inbound event", "channel_id", channelID, "message_id", evt.Info.ID, "error", err)
+		return
+	}
+
+	inbound, err := g.buildInbound(channelID, evt, client, client)
 	if err != nil {
 		if errors.Is(err, mapper.ErrSkip) {
 			g.logger.Info("gateway: skip non-content inbound event", "channel_id", channelID, "message_id", evt.Info.ID)
@@ -909,29 +921,21 @@ func (g *gateway) handleInboundMessage(channelID string, evt *events.Message) {
 	}
 
 	if err := g.publishInbound(channelID, inbound); err != nil {
-		g.logger.Error("gateway: publish inbound event", "channel_id", channelID, "message_id", evt.Info.ID, "error", err)
+		g.logger.Error("gateway: publish inbound event, keeping it to publish again", "channel_id", channelID, "message_id", evt.Info.ID, "error", err)
+		g.savePendingInbound(channelID, evt, false)
 		return
 	}
 
 	if mediaErr := inbound.MediaFailure(); mediaErr != nil {
-		g.logger.Warn("gateway: inbound media not stored, published without it and retrying",
+		g.logger.Warn("gateway: inbound media not stored, published without it and kept to retry",
 			"channel_id", channelID, "message_id", evt.Info.ID, "error", mediaErr)
-		go mediaRecovery{
-			delays:  inboundMediaRetryDelays,
-			build:   g.buildInbound,
-			publish: g.publishInbound,
-			logger:  g.logger,
-		}.run(channelID, evt)
+		g.savePendingInbound(channelID, evt, true)
 	}
 }
 
-func (g *gateway) buildInbound(channelID string, evt *events.Message) (mapper.InboundEvent, error) {
-	client, err := g.waClientFor(channelID)
-	if err != nil {
-		return mapper.InboundEvent{}, fmt.Errorf("gateway: resolve client for inbound event: %w", err)
-	}
+func (g *gateway) buildInbound(channelID string, evt *events.Message, client session.WAClient, dl mapper.Downloader) (mapper.InboundEvent, error) {
 	return mapper.BuildInbound(g.workCtx, mapper.InboundDeps{
-		Downloader: client,
+		Downloader: dl,
 		Resolver:   client,
 		Media:      g.mediaStore,
 		Avatars:    g.channelAvatars(channelID),

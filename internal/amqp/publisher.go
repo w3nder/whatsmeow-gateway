@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	rabbitmq "github.com/rabbitmq/amqp091-go"
 
@@ -30,9 +32,41 @@ type ChannelStatusEvent struct {
 	ProfilePicture *avatar.Picture `json:"profilePicture,omitempty"`
 }
 
+const confirmAttempts = 5
+
+var confirmBackoff = 200 * time.Millisecond
+
+type confirmedChannel interface {
+	PublishConfirmed(ctx context.Context, routingKey string, msg rabbitmq.Publishing) error
+	IsClosed() bool
+	Close() error
+}
+
+type rabbitConfirmed struct {
+	*rabbitmq.Channel
+}
+
+func (c rabbitConfirmed) PublishConfirmed(ctx context.Context, routingKey string, msg rabbitmq.Publishing) error {
+	confirm, err := c.PublishWithDeferredConfirmWithContext(ctx, EventsExchange, routingKey, false, false, msg)
+	if err != nil {
+		return err
+	}
+	acked, err := confirm.WaitContext(ctx)
+	if err != nil {
+		return fmt.Errorf("wait confirm: %w", err)
+	}
+	if !acked {
+		return errors.New("broker refused the message")
+	}
+	return nil
+}
+
 type Publisher struct {
-	channel   *rabbitmq.Channel
-	confirmed *rabbitmq.Channel
+	channel *rabbitmq.Channel
+
+	mu        sync.Mutex
+	confirmed confirmedChannel
+	open      func() (confirmedChannel, error)
 }
 
 func NewPublisher(conn *rabbitmq.Connection) (*Publisher, error) {
@@ -44,21 +78,29 @@ func NewPublisher(conn *rabbitmq.Connection) (*Publisher, error) {
 		_ = ch.Close()
 		return nil, err
 	}
-	confirmed, err := conn.Channel()
+	open := func() (confirmedChannel, error) { return openConfirmed(conn) }
+	confirmed, err := open()
 	if err != nil {
 		_ = ch.Close()
+		return nil, err
+	}
+	return &Publisher{channel: ch, confirmed: confirmed, open: open}, nil
+}
+
+func openConfirmed(conn *rabbitmq.Connection) (confirmedChannel, error) {
+	ch, err := conn.Channel()
+	if err != nil {
 		return nil, fmt.Errorf("amqp: open confirmed publisher channel: %w", err)
 	}
-	if err := confirmed.Confirm(false); err != nil {
+	if err := ch.Confirm(false); err != nil {
 		_ = ch.Close()
-		_ = confirmed.Close()
 		return nil, fmt.Errorf("amqp: enable confirms on the publisher: %w", err)
 	}
-	return &Publisher{channel: ch, confirmed: confirmed}, nil
+	return rabbitConfirmed{ch}, nil
 }
 
 func (p *Publisher) PublishInbound(ctx context.Context, evt any) error {
-	return p.publish(ctx, InboundRoutingKey, evt)
+	return p.publishConfirmed(ctx, InboundRoutingKey, evt)
 }
 
 func (p *Publisher) PublishStatus(ctx context.Context, evt any) error {
@@ -66,7 +108,7 @@ func (p *Publisher) PublishStatus(ctx context.Context, evt any) error {
 }
 
 func (p *Publisher) PublishGroupInbound(ctx context.Context, evt any) error {
-	return p.publish(ctx, GroupInboundRoutingKey, evt)
+	return p.publishConfirmed(ctx, GroupInboundRoutingKey, evt)
 }
 
 func (p *Publisher) PublishGroupStatus(ctx context.Context, evt any) error {
@@ -113,22 +155,45 @@ func (p *Publisher) publishConfirmed(ctx context.Context, routingKey string, pay
 	if err != nil {
 		return fmt.Errorf("amqp: marshal %s payload: %w", routingKey, err)
 	}
-	confirm, err := p.confirmed.PublishWithDeferredConfirmWithContext(ctx, EventsExchange, routingKey, false, false, rabbitmq.Publishing{
+	msg := rabbitmq.Publishing{
 		ContentType:  "application/json",
 		DeliveryMode: rabbitmq.Persistent,
 		Body:         body,
-	})
+	}
+
+	var lastErr error
+	for attempt := range confirmAttempts {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("amqp: publish %s: %w", routingKey, errors.Join(lastErr, ctx.Err()))
+			case <-time.After(confirmBackoff << (attempt - 1)):
+			}
+		}
+		ch, err := p.confirmedChannel()
+		if err == nil {
+			err = ch.PublishConfirmed(ctx, routingKey, msg)
+		}
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+	}
+	return fmt.Errorf("amqp: publish %s after %d attempts: %w", routingKey, confirmAttempts, lastErr)
+}
+
+func (p *Publisher) confirmedChannel() (confirmedChannel, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.confirmed.IsClosed() {
+		return p.confirmed, nil
+	}
+	ch, err := p.open()
 	if err != nil {
-		return fmt.Errorf("amqp: publish %s: %w", routingKey, err)
+		return nil, err
 	}
-	acked, err := confirm.WaitContext(ctx)
-	if err != nil {
-		return fmt.Errorf("amqp: wait %s confirm: %w", routingKey, err)
-	}
-	if !acked {
-		return fmt.Errorf("amqp: broker refused %s", routingKey)
-	}
-	return nil
+	p.confirmed = ch
+	return ch, nil
 }
 
 func (p *Publisher) publish(ctx context.Context, routingKey string, payload any) error {
@@ -148,5 +213,7 @@ func (p *Publisher) publish(ctx context.Context, routingKey string, payload any)
 }
 
 func (p *Publisher) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return errors.Join(p.confirmed.Close(), p.channel.Close())
 }
