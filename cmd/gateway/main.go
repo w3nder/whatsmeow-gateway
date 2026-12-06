@@ -14,6 +14,7 @@ import (
 	"github.com/joho/godotenv"
 	rabbitmq "github.com/rabbitmq/amqp091-go"
 	goredis "github.com/redis/go-redis/v9"
+	voip "github.com/w3nder/whatsmeow-voip"
 	waLog "go.mau.fi/whatsmeow/util/log"
 
 	"github.com/w3nder/whatsmeow-gateway/internal/amqp"
@@ -42,6 +43,7 @@ func main() {
 
 	waLogger, logger := logging.New()
 	slog.SetDefault(logger)
+	voip.SetLogger(logger)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

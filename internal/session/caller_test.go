@@ -1,23 +1,40 @@
 package session
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
-	"github.com/purpshell/meowcaller"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+
+	voip "github.com/w3nder/whatsmeow-voip"
+	"github.com/w3nder/whatsmeow-voip/engine"
+	"github.com/w3nder/whatsmeow-voip/signaling"
 
 	"github.com/w3nder/whatsmeow-gateway/internal/call"
 )
 
+func newTestCaller(t *testing.T) *callerAdapter {
+	t.Helper()
+	caller, err := newCallerAdapter(whatsmeow.NewClient(&store.Device{}, nil))
+	if err != nil {
+		t.Fatalf("newCallerAdapter: %v", err)
+	}
+	return caller
+}
+
 func TestPhaseFromLibrary(t *testing.T) {
-	cases := map[meowcaller.CallPhase]call.Phase{
-		meowcaller.CallPhaseIdle:        call.PhaseIdle,
-		meowcaller.CallPhaseCalling:     call.PhaseCalling,
-		meowcaller.CallPhaseRinging:     call.PhaseRinging,
-		meowcaller.CallPhaseConnecting:  call.PhaseConnecting,
-		meowcaller.CallPhaseActive:      call.PhaseActive,
-		meowcaller.CallPhaseEnded:       call.PhaseEnded,
-		meowcaller.CallPhaseWaitingRoom: call.PhaseWaitingRoom,
+	cases := map[signaling.CallPhase]call.Phase{
+		signaling.CallPhaseIdle:        call.PhaseIdle,
+		signaling.CallPhaseCalling:     call.PhaseCalling,
+		signaling.CallPhaseRinging:     call.PhaseRinging,
+		signaling.CallPhaseWaitingRoom: call.PhaseWaitingRoom,
+		signaling.CallPhaseConnecting:  call.PhaseConnecting,
+		signaling.CallPhaseActive:      call.PhaseActive,
+		signaling.CallPhaseEnded:       call.PhaseEnded,
 	}
 	for lib, want := range cases {
 		if got := phaseFrom(lib); got != want {
@@ -27,17 +44,19 @@ func TestPhaseFromLibrary(t *testing.T) {
 }
 
 func TestVideoStateFromLibrary(t *testing.T) {
-	got := videoStateFrom(meowcaller.VideoState{Active: true, Upgrade: true, Orientation: 2, Raw: 11})
-	want := call.VideoState{Active: true, Upgrade: true, Orientation: 2, Raw: 11}
-	if got != want {
-		t.Errorf("videoStateFrom = %+v, want %+v", got, want)
+	orientation := uint8(2)
+	got := videoStateFrom(engine.PeerVideoStateChangedEvent{State: signaling.VideoEnabled, Orientation: &orientation})
+	if !got.Active || got.Upgrade || got.Orientation != 2 || got.Raw != int(signaling.VideoEnabled) {
+		t.Errorf("videoStateFrom = %+v", got)
 	}
 }
 
 func TestReactionFromLibraryFlattensJIDs(t *testing.T) {
 	sender := types.NewJID("5511888888888", types.DefaultUserServer)
-	got := reactionFrom(meowcaller.CallReaction{Emoji: "👍", Sender: sender, Removed: true})
-	if got.Emoji != "👍" || got.Sender != sender.String() || !got.Removed {
+	emoji := "👍"
+	pid := uint32(4)
+	got := reactionFrom(engine.ReactionEvent{Participant: sender, Emoji: &emoji, PID: &pid, Removed: true})
+	if got.Emoji != emoji || got.Sender != sender.String() || got.ParticipantID != "4" || !got.Removed {
 		t.Errorf("reactionFrom = %+v, want the flattened reaction", got)
 	}
 }
@@ -45,48 +64,34 @@ func TestReactionFromLibraryFlattensJIDs(t *testing.T) {
 func TestGroupStateFromLibraryFlattensParticipants(t *testing.T) {
 	jid := types.NewJID("5511888888888", types.DefaultUserServer)
 	pn := types.NewJID("5511777777777", types.DefaultUserServer)
-	got := groupStateFrom(meowcaller.GroupCallState{
+	state := "connected"
+	got := groupStateFrom(&signaling.GroupCallUpdate{
 		TransactionID: 7,
-		Participants: []meowcaller.GroupCallParticipant{
-			{JID: jid, PN: pn, State: "connected", HandRaised: true},
-		},
-	})
+		Participants:  []signaling.GroupCallParticipant{{JID: jid, PN: &pn, State: &state}},
+	}, nil)
 	if got.TransactionID != 7 || len(got.Participants) != 1 {
 		t.Fatalf("groupStateFrom = %+v", got)
 	}
 	p := got.Participants[0]
-	if p.JID != jid.String() || p.PN != pn.String() || p.State != "connected" || !p.HandRaised {
+	if p.JID != jid.String() || p.PN != pn.String() || p.State != "connected" || p.HandRaised {
 		t.Errorf("participant = %+v, want the flattened participant", p)
 	}
 }
 
 func TestWaitingRoomFromLibrary(t *testing.T) {
 	jid := types.NewJID("5511888888888", types.DefaultUserServer)
-	got := waitingRoomFrom(meowcaller.WaitingRoomState{
+	tx := uint32(3)
+	got := waitingRoomFrom(&signaling.WaitingRoom{
 		Enabled:       true,
 		IsAdmin:       true,
-		TransactionID: 3,
-		Users:         []meowcaller.WaitingRoomUser{{JID: jid, State: "pending"}},
-	})
-	if !got.Enabled || !got.IsAdmin || got.TransactionID != 3 {
+		TransactionID: &tx,
+		Users:         []signaling.WaitingRoomUser{{JID: jid, State: "pending"}},
+	}, true)
+	if !got.Enabled || !got.IsAdmin || !got.InWaitingRoom || got.TransactionID != 3 {
 		t.Errorf("waitingRoomFrom = %+v, want the admin-enabled room", got)
 	}
-	if len(got.Users) != 1 || got.Users[0].JID != jid.String() {
+	if len(got.Users) != 1 || got.Users[0].JID != jid.String() || got.Users[0].State != "pending" {
 		t.Errorf("users = %+v, want the pending user", got.Users)
-	}
-}
-
-func TestHandAndScreenShareFromLibrary(t *testing.T) {
-	jid := types.NewJID("5511888888888", types.DefaultUserServer)
-
-	hand := handStateFrom(meowcaller.HandRaiseState{Participant: jid, Raised: true})
-	if hand.Participant != jid.String() || !hand.Raised {
-		t.Errorf("handStateFrom = %+v, want the raised hand", hand)
-	}
-
-	share := screenShareFrom(meowcaller.ScreenShareState{Participant: jid, Active: true, Version: 4})
-	if share.Participant != jid.String() || !share.Active || share.Version != 4 {
-		t.Errorf("screenShareFrom = %+v, want the active share", share)
 	}
 }
 
@@ -97,5 +102,71 @@ func TestJIDStringKeepsEmptyEmpty(t *testing.T) {
 	jid := types.NewJID("5511888888888", types.DefaultUserServer)
 	if got := jidString(jid); got != jid.String() {
 		t.Errorf("jidString = %q, want %q", got, jid.String())
+	}
+	if got := optJIDString(nil); got != "" {
+		t.Errorf("optJIDString(nil) = %q", got)
+	}
+}
+
+func TestCallerRejectsInvalidTargetsBeforeSignaling(t *testing.T) {
+	caller := newTestCaller(t)
+	ctx := context.Background()
+	if _, err := caller.Call(ctx, "not a number", false); !errors.Is(err, voip.ErrInvalidTarget) {
+		t.Fatalf("direct call: %v", err)
+	}
+	if _, err := caller.GroupCall(ctx, []string{"+12", "bad!"}, call.GroupOptions{}); !errors.Is(err, voip.ErrInvalidTarget) {
+		t.Fatalf("group call: %v", err)
+	}
+	if _, err := caller.GroupCallByID(ctx, "123@s.whatsapp.net", call.GroupOptions{}); !errors.Is(err, voip.ErrInvalidTarget) {
+		t.Fatalf("group by id: %v", err)
+	}
+}
+
+func TestIncomingOfferLifecycle(t *testing.T) {
+	caller := newTestCaller(t)
+	creator := types.NewJID("5511999999999", types.DefaultUserServer)
+	from := creator
+	from.Device = 3
+	var got call.LiveCall
+	caller.OnIncomingCall(func(lc call.LiveCall) { got = lc })
+	caller.handleEvent(&signaling.IncomingCall{
+		From:   from,
+		Action: signaling.OfferAction{CallRef: signaling.CallRef{CallID: "CALL1", CallCreator: creator}, IsVideo: true},
+	})
+	if got == nil {
+		t.Fatal("incoming offer must reach the gateway")
+	}
+	if got.ID() != "CALL1" || got.Peer() != creator.String() || !got.IsVideo() || got.IsGroup() {
+		t.Fatalf("unexpected call view: %s %s %v %v", got.ID(), got.Peer(), got.IsVideo(), got.IsGroup())
+	}
+	if err := got.StartVideo(); !errors.Is(err, errCallNoMedia) {
+		t.Fatalf("control before answer: %v", err)
+	}
+	var phases []call.Phase
+	var reason string
+	got.OnStateChange(func(p call.Phase) { phases = append(phases, p) })
+	got.OnEnd(func(r string) { reason = r })
+	reasonText := "timeout"
+	caller.handleEvent(&signaling.IncomingCall{
+		From:   from,
+		Action: signaling.TerminateAction{CallRef: signaling.CallRef{CallID: "CALL1", CallCreator: creator}, Reason: &reasonText},
+	})
+	if reason != "timeout" || len(phases) != 1 || phases[0] != call.PhaseEnded {
+		t.Fatalf("end: reason %q phases %v", reason, phases)
+	}
+	if err := got.Answer(); !errors.Is(err, errCallFinished) {
+		t.Fatalf("answer after end: %v", err)
+	}
+	if caller.lookup("CALL1") != nil {
+		t.Fatal("ended calls are untracked")
+	}
+}
+
+func TestVideoTimestampsFollowDuration(t *testing.T) {
+	if got := rtpTicks(time.Second / 30); got != 3000 {
+		t.Fatalf("30fps ticks: %d", got)
+	}
+	if got := rtpTicks(0); got != callVideoStride {
+		t.Fatalf("default ticks: %d", got)
 	}
 }

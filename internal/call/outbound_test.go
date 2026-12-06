@@ -7,15 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/purpshell/meowcaller"
-
 	"github.com/w3nder/whatsmeow-gateway/internal/amqp"
 	"github.com/w3nder/whatsmeow-gateway/internal/call"
 )
 
 const readFrameBudget = 500 * time.Millisecond
 
-func readFrame(t *testing.T, src meowcaller.AudioSource) []float32 {
+func readFrame(t *testing.T, src *pcmSource) []float32 {
 	t.Helper()
 
 	type result struct {
@@ -33,8 +31,8 @@ func readFrame(t *testing.T, src meowcaller.AudioSource) []float32 {
 		if got.err != nil {
 			t.Fatalf("ReadFrame: %v -- an error ends playback, and the call goes mute", got.err)
 		}
-		if len(got.frame) != meowcaller.FrameSamples {
-			t.Fatalf("ReadFrame returned %d samples, want %d", len(got.frame), meowcaller.FrameSamples)
+		if len(got.frame) != call.FrameSamples {
+			t.Fatalf("ReadFrame returned %d samples, want %d", len(got.frame), call.FrameSamples)
 		}
 		return got.frame
 	case <-time.After(readFrameBudget):
@@ -53,13 +51,13 @@ func isSilence(frame []float32) bool {
 	return true
 }
 
-func trackedCall(t *testing.T) (*call.Manager, *fakeCall, meowcaller.AudioSource) {
+func trackedCall(t *testing.T) (*call.Manager, *fakeCall, *pcmSource) {
 	t.Helper()
 	m, lc, src, _ := trackedRecordedCall(t)
 	return m, lc, src
 }
 
-func trackedRecordedCall(t *testing.T) (*call.Manager, *fakeCall, meowcaller.AudioSource, *memStore) {
+func trackedRecordedCall(t *testing.T) (*call.Manager, *fakeCall, *pcmSource, *memStore) {
 	t.Helper()
 
 	store := newMemStore()
@@ -74,7 +72,7 @@ func trackedRecordedCall(t *testing.T) (*call.Manager, *fakeCall, meowcaller.Aud
 	if src == nil {
 		t.Fatal("Track did not subscribe the call's outbound audio")
 	}
-	return m, lc, meowcaller.PCMStream(src), store
+	return m, lc, newPCMSource(src), store
 }
 
 func TestSilentAttachedOperatorDoesNotStallTheSendLoop(t *testing.T) {
@@ -110,7 +108,7 @@ func TestDetachDropsTheOperatorsQueuedAudio(t *testing.T) {
 		t.Fatal("AttachStream returned false for a live call")
 	}
 
-	loud := make([]byte, meowcaller.FrameSamples*2)
+	loud := make([]byte, call.FrameSamples*2)
 	for i := 0; i < len(loud); i += 2 {
 		loud[i], loud[i+1] = 0x00, 0x40
 	}
@@ -134,7 +132,7 @@ func TestOperatorAudioIsTransmittedThenGivesWayToSilence(t *testing.T) {
 	}
 	defer detach()
 
-	loud := make([]byte, meowcaller.FrameSamples*2)
+	loud := make([]byte, call.FrameSamples*2)
 	for i := 0; i < len(loud); i += 2 {
 		loud[i], loud[i+1] = 0x00, 0x40
 	}
@@ -161,7 +159,7 @@ func TestAnnouncementTakesTheFloorAndGivesItBack(t *testing.T) {
 	}
 	defer detach()
 
-	announcement := make([]byte, meowcaller.FrameSamples*2)
+	announcement := make([]byte, call.FrameSamples*2)
 	for i := 0; i < len(announcement); i += 2 {
 		announcement[i], announcement[i+1] = 0x00, 0x20
 	}
@@ -182,7 +180,7 @@ func TestAnnouncementTakesTheFloorAndGivesItBack(t *testing.T) {
 		t.Errorf("first sample = %v, want the announcement's 0.25", frame[0])
 	}
 
-	loud := make([]byte, meowcaller.FrameSamples*2)
+	loud := make([]byte, call.FrameSamples*2)
 	for i := 0; i < len(loud); i += 2 {
 		loud[i], loud[i+1] = 0x00, 0x40
 	}
@@ -198,7 +196,7 @@ func TestAnnouncementTakesTheFloorAndGivesItBack(t *testing.T) {
 func TestAttachingMidAnnouncementDoesNotTruncateIt(t *testing.T) {
 	m, _, source := trackedCall(t)
 
-	announcement := make([]byte, meowcaller.FrameSamples*2*3)
+	announcement := make([]byte, call.FrameSamples*2*3)
 	for i := 0; i < len(announcement); i += 2 {
 		announcement[i], announcement[i+1] = 0x00, 0x20
 	}
@@ -235,7 +233,7 @@ func TestWhatTheSourceTransmitsLandsOnTheOperatorTrack(t *testing.T) {
 	}
 	defer detach()
 
-	loud := make([]byte, meowcaller.FrameSamples*2)
+	loud := make([]byte, call.FrameSamples*2)
 	for i := 0; i < len(loud); i += 2 {
 		loud[i], loud[i+1] = 0x00, 0x40
 	}
@@ -294,7 +292,7 @@ func TestOutboundAudioEndsWhenTheCallDoes(t *testing.T) {
 func TestAnnouncementIsPacedByTheReader(t *testing.T) {
 	m, _, source := trackedCall(t)
 
-	announcement := bytes.Repeat([]byte{0x00, 0x20}, meowcaller.FrameSamples*4)
+	announcement := bytes.Repeat([]byte{0x00, 0x20}, call.FrameSamples*4)
 	fetch := func(context.Context, string) ([]byte, error) { return announcement, nil }
 	if err := m.Dispatch(context.Background(), &fakeCaller{}, amqp.GatewayCallCommand{
 		ChannelID: "chan-a", CallID: "C1", Action: "play", MediaURL: "https://example.test/hold.pcm",

@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/purpshell/meowcaller"
 	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/w3nder/whatsmeow-gateway/internal/call"
 	"github.com/w3nder/whatsmeow-gateway/internal/deviceprops"
-	"github.com/w3nder/whatsmeow-gateway/internal/logging"
 )
 
 const MaxAutoReconnectDelay = 5 * time.Minute
@@ -80,9 +78,14 @@ func NewWAClient(channelID string, device *store.Device, log waLog.Logger, slogg
 	ConfigureAutoReconnect(client)
 	ConfigureDurableAck(client)
 
-	caller := newCallerAdapter(meowcaller.NewClient(client, meowcaller.WithLogger(logging.NewCallLogger(slogger, channelID))))
-
-	return &waClient{client: client, caller: caller}
+	w := &waClient{client: client}
+	caller, err := newCallerAdapter(client)
+	if err != nil {
+		slogger.Error("session: voip hook unavailable, calls disabled", "channel_id", channelID, "error", err)
+		return w
+	}
+	w.caller = caller
+	return w
 }
 
 func ConfigureAutoReconnect(client *whatsmeow.Client) {
