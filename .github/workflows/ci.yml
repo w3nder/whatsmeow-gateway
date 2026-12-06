@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopus-dev pkg-config
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

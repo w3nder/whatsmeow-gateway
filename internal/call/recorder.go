@@ -10,12 +10,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/purpshell/meowcaller"
+	voip "github.com/w3nder/whatsmeow-voip"
 )
 
 const (
-	SampleRate   = meowcaller.SampleRate
-	FrameSamples = meowcaller.FrameSamples
+	SampleRate   = 16_000
+	FrameSamples = voip.WAFrameSamples
 )
 
 const frameInterval = FrameSamples * time.Second / SampleRate
