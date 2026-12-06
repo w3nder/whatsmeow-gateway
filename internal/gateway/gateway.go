@@ -31,6 +31,7 @@ import (
 	"github.com/w3nder/whatsmeow-gateway/internal/registry"
 	"github.com/w3nder/whatsmeow-gateway/internal/senderid"
 	"github.com/w3nder/whatsmeow-gateway/internal/session"
+	"github.com/w3nder/whatsmeow-gateway/internal/sipbridge"
 	"github.com/w3nder/whatsmeow-gateway/internal/store"
 )
 
@@ -50,6 +51,7 @@ type Deps struct {
 	RpcDrainTimeout      time.Duration
 	CallOptions          call.Options
 	OnCallManager        func(*call.Manager)
+	SIP                  *sipbridge.Config
 	Logger               *slog.Logger
 }
 
@@ -146,6 +148,10 @@ func Run(ctx context.Context, deps Deps) error {
 
 	if deps.OnCallManager != nil {
 		deps.OnCallManager(g.calls)
+	}
+
+	if err := g.startSIPBridge(ctx, deps.SIP); err != nil {
+		return fmt.Errorf("gateway: SIP bridge: %w", err)
 	}
 
 	return g.run(ctx)

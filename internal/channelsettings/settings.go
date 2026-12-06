@@ -4,6 +4,7 @@ type Settings struct {
 	ListenGroups      bool
 	ReceiveCalls      bool
 	CallRejectMessage string
+	SIPTrunk          bool
 	Version           int64
 }
 

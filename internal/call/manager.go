@@ -34,7 +34,15 @@ type Options struct {
 	ReplyTimeout time.Duration
 }
 
+type SIPBridge interface {
+	Inbound(t *Tracked)
+	Answered(t *Tracked)
+	StateChanged(t *Tracked, phase Phase)
+	Ended(t *Tracked, reason string)
+}
+
 type Manager struct {
+	sip            SIPBridge
 	pub            Publisher
 	store          RecordingStore
 	identity       func(channelID string) Identity
@@ -74,6 +82,14 @@ func NewManager(
 	}
 }
 
+func (m *Manager) UseSIP(bridge SIPBridge) {
+	m.sip = bridge
+}
+
+func (m *Manager) routesToSIP(channelID string) bool {
+	return m.sip != nil && m.settingsFor(channelID).SIPTrunk
+}
+
 func (m *Manager) Attach(channelID string, caller Caller) {
 	if caller == nil {
 		return
@@ -83,6 +99,14 @@ func (m *Manager) Attach(channelID string, caller Caller) {
 		if m.autoReject(channelID, lc) {
 			return
 		}
+		if m.routesToSIP(channelID) {
+			t := m.track(channelID, lc, DirectionInbound, m.opts.Record, HandlerSIP)
+			m.publishInbound(t)
+			m.publish(m.event(t, EventIncoming))
+			m.sip.Inbound(t)
+			m.flushEarlyEnd(t)
+			return
+		}
 		t := m.Track(channelID, lc, DirectionInbound, m.opts.Record)
 		m.publishInbound(t)
 		m.publish(m.event(t, EventIncoming))
@@ -90,11 +114,28 @@ func (m *Manager) Attach(channelID string, caller Caller) {
 	})
 }
 
+func (m *Manager) DialSIP(ctx context.Context, channelID string, caller Caller, target string, bind func(*Tracked)) (*Tracked, error) {
+	lc, err := caller.Call(ctx, target, false)
+	if err != nil {
+		return nil, err
+	}
+	t := m.track(channelID, lc, DirectionOutbound, m.opts.Record, HandlerSIP)
+	m.publishInbound(t)
+	m.publish(m.event(t, EventRinging))
+	bind(t)
+	m.flushEarlyEnd(t)
+	return t, nil
+}
+
 func (m *Manager) Get(channelID, callID string) (*Tracked, bool) {
 	return m.registry.Get(channelID, callID)
 }
 
 func (m *Manager) Track(channelID string, lc LiveCall, direction string, record bool) *Tracked {
+	return m.track(channelID, lc, direction, record, "")
+}
+
+func (m *Manager) track(channelID string, lc LiveCall, direction string, record bool, handler string) *Tracked {
 	var endedEarly atomic.Pointer[string]
 	lc.OnEnd(func(reason string) { endedEarly.Store(&reason) })
 
@@ -116,6 +157,7 @@ func (m *Manager) Track(channelID string, lc LiveCall, direction string, record 
 		CallID:    lc.ID(),
 		ChannelID: channelID,
 		Direction: direction,
+		Handler:   handler,
 		Peer:      peer,
 		SenderLid: senderLid,
 		SenderPn:  senderPn,
@@ -203,11 +245,13 @@ func (m *Manager) subscribe(t *Tracked, lc LiveCall) {
 	lc.OnReady(func() {
 		m.markAnswered(t)
 		m.publish(m.event(t, EventAccepted))
+		m.notifySIPAnswered(t)
 	})
 
 	lc.OnPeerAccept(func() {
 		m.markAnswered(t)
 		m.publish(m.event(t, EventAccepted))
+		m.notifySIPAnswered(t)
 	})
 
 	lc.OnEnd(func(reason string) {
@@ -218,6 +262,9 @@ func (m *Manager) subscribe(t *Tracked, lc LiveCall) {
 		evt := m.event(t, EventState)
 		evt.State = phase.String()
 		m.publish(evt)
+		if t.Handler == HandlerSIP && m.sip != nil {
+			m.sip.StateChanged(t, phase)
+		}
 	})
 
 	lc.OnMuteState(func(muted bool) {
@@ -273,6 +320,12 @@ func (m *Manager) subscribe(t *Tracked, lc LiveCall) {
 	})
 }
 
+func (m *Manager) notifySIPAnswered(t *Tracked) {
+	if t.Handler == HandlerSIP && m.sip != nil {
+		m.sip.Answered(t)
+	}
+}
+
 func (m *Manager) markAnswered(t *Tracked) {
 	t.acceptOnce.Do(func() {
 		t.AnsweredAt = m.opts.Now()
@@ -312,6 +365,10 @@ func (m *Manager) finish(ctx context.Context, t *Tracked, reason string) {
 		}
 
 		m.publish(evt)
+
+		if t.Handler == HandlerSIP && m.sip != nil {
+			m.sip.Ended(t, reason)
+		}
 
 		if t.Recorder != nil {
 			m.uploadRecording(ctx, t)
@@ -361,6 +418,7 @@ func (m *Manager) event(t *Tracked, eventType string) Event {
 		SenderLid:     t.SenderLid,
 		SenderPn:      t.SenderPn,
 		Direction:     t.Direction,
+		Handler:       t.Handler,
 		Type:          eventType,
 		Timestamp:     strconv.FormatInt(m.opts.Now().Unix(), 10),
 		IsVideo:       t.IsVideo,
@@ -370,8 +428,10 @@ func (m *Manager) event(t *Tracked, eventType string) Event {
 func (m *Manager) publishInbound(t *Tracked) {
 	m.publishInboundEvent(t.ChannelID, t.CallID, func() InboundCallEvent {
 		fromMe := t.Direction == DirectionOutbound
-		return NewInboundCallEvent(m.identity(t.ChannelID), t.ChannelID, t.CallID, t.SenderLid, t.SenderPn, t.Direction, fromMe, t.IsVideo,
+		evt := NewInboundCallEvent(m.identity(t.ChannelID), t.ChannelID, t.CallID, t.SenderLid, t.SenderPn, t.Direction, fromMe, t.IsVideo,
 			strconv.FormatInt(m.opts.Now().Unix(), 10), t.ProfilePicture)
+		evt.Handler = t.Handler
+		return evt
 	})
 }
 

@@ -157,6 +157,7 @@ func run(ctx context.Context, cfg config.Config, waLogger waLog.Logger, logger *
 		OnCallManager: func(calls *call.Manager) {
 			runMediaServer(ctx, calls, cfg, logger)
 		},
+		SIP:    cfg.SIP,
 		Logger: logger,
 	})
 }

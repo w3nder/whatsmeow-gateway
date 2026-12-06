@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -9,6 +10,12 @@ import (
 
 	"github.com/w3nder/whatsmeow-gateway/internal/amqp"
 	"github.com/w3nder/whatsmeow-gateway/internal/ownership"
+	"github.com/w3nder/whatsmeow-gateway/internal/sipbridge"
+)
+
+const (
+	defaultSIPListen   = "0.0.0.0:5070"
+	defaultSIPRTPPorts = "33000-33999"
 )
 
 type Config struct {
@@ -34,6 +41,7 @@ type Config struct {
 	CallMediaAddr        string
 	CallMediaTokenSecret string
 	CallMediaOrigins     []string
+	SIP                  *sipbridge.Config
 }
 
 func Load() (Config, error) {
@@ -74,7 +82,48 @@ func Load() (Config, error) {
 	if c.CallMediaAddr != "" && c.CallMediaTokenSecret == "" {
 		return Config{}, fmt.Errorf("CALL_MEDIA_TOKEN_SECRET is required when CALL_MEDIA_ADDR is set")
 	}
+	sip, err := loadSIP()
+	if err != nil {
+		return Config{}, err
+	}
+	c.SIP = sip
 	return c, nil
+}
+
+func loadSIP() (*sipbridge.Config, error) {
+	pbx := os.Getenv("SIP_BRIDGE_PBX")
+	if pbx == "" {
+		return nil, nil
+	}
+	cfg := sipbridge.Config{
+		Listen:      envOr("SIP_BRIDGE_LISTEN", defaultSIPListen),
+		PublicHost:  os.Getenv("SIP_BRIDGE_PUBLIC_HOST"),
+		PBX:         pbx,
+		TrunkSecret: os.Getenv("SIP_BRIDGE_TRUNK_SECRET"),
+		STUNServer:  os.Getenv("SIP_BRIDGE_STUN_SERVER"),
+	}
+	_, listenPort, err := net.SplitHostPort(cfg.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("SIP_BRIDGE_LISTEN must be host:port, got %q", cfg.Listen)
+	}
+	publicPort := envOr("SIP_BRIDGE_PUBLIC_PORT", listenPort)
+	if cfg.PublicPort, err = strconv.Atoi(publicPort); err != nil {
+		return nil, fmt.Errorf("SIP_BRIDGE_PUBLIC_PORT must be a port, got %q", publicPort)
+	}
+	if cfg.RTPPortMin, cfg.RTPPortMax, err = sipbridge.ParsePortRange(envOr("SIP_BRIDGE_RTP_PORTS", defaultSIPRTPPorts)); err != nil {
+		return nil, err
+	}
+	if cfg.PublicHost == "" || cfg.TrunkSecret == "" {
+		return nil, fmt.Errorf("SIP_BRIDGE_PUBLIC_HOST and SIP_BRIDGE_TRUNK_SECRET are required when SIP_BRIDGE_PBX is set")
+	}
+	return &cfg, nil
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func splitCSV(v string) []string {

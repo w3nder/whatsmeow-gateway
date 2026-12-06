@@ -117,6 +117,8 @@ compartilhar prefetch travaria o envio de mensagens.
 ```
 
 `direction` é `inbound` ou `outbound`. `timestamp` é epoch em segundos, como string.
+`handler` só aparece quando a chamada é tratada pela ponte SIP, com valor `sip` (ver
+"Ponte SIP" abaixo); sem ele, a chamada é do operador.
 Campos ausentes são omitidos: dá para distinguir "sem gravação" de "gravação vazia".
 
 `phoneNumberId` **não é o número de telefone do dispositivo** — é o `channelId`.
@@ -244,6 +246,7 @@ tocou 40 s e conversou 10 s reporta 10. Uma chamada não atendida reporta 0.
 | `no_caller` | O canal não tem cliente de chamadas |
 | `media_fetch_failed` | `mediaUrl` não baixou, veio vazio ou não é H.264 válido |
 | `recording_upload_failed` | O upload da gravação falhou; sai mesmo assim, sem `recording` |
+| `sip_handled` | `answer` ou `reject` numa chamada com `handler: sip`; quem atende é o PABX |
 
 Um comando malformado nunca é reenfileirado: ele é reportado como `command.failed` e
 acked. Reenfileirar faria loop até o DLQ.
@@ -411,3 +414,49 @@ Regras:
   `auto_rejected`: a chamada segue o fluxo normal para o operador.
 - **Se o envio da mensagem falhar**, nada é publicado como mensagem de saída (não entra no
   histórico o que não foi enviado); a recusa já publicada continua valendo.
+
+## Ponte SIP
+
+Com `sipTrunk: true` no canal (ver `settings-contract.md`) e a instância configurada com
+`SIP_BRIDGE_*`, a chamada de voz não toca para o operador: o gateway a entrega ao PABX
+como tronco SIP, com Opus a 20 ms.
+
+- **WhatsApp → PABX.** O gateway manda `INVITE sip:+<número do canal>@<PABX>` com
+  `From: +<quem ligou>`. Atende o WhatsApp no `183` com SDP ou no `200`. Fim de um lado
+  derruba o outro (`CANCEL` antes do atendimento, `BYE` depois).
+- **PABX → WhatsApp.** O PABX manda `INVITE sip:<destino>@<gateway>`. O gateway aceita só
+  do IP do PABX e desafia com digest; o usuário do digest é o número do canal que liga
+  e a senha é a do tronco. O gateway responde `180` quando o WhatsApp toca e `200`
+  quando atende.
+
+Os eventos continuam saindo como numa chamada comum (`incoming` ou `ringing`, `accepted`,
+`ended`, `recording`), todos com `handler: "sip"`. O `hangup` do backend continua valendo;
+`answer` e `reject` falham com `sip_handled`.
+
+Fim da chamada no WhatsApp antes do atendimento vira resposta SIP com `Reason: Q.850`:
+
+| WhatsApp | SIP | Q.850 |
+|---|---|---|
+| recusou / ocupado | 486 | 17 |
+| não atendeu | 480 | 19 |
+| outro fim | 480 | 18 |
+| número sem WhatsApp | 404 | 1 |
+| canal desconectado ou sem tronco | 503 | 38 |
+| SDP sem Opus | 488 | 65 |
+
+### Configuração da instância
+
+| Variável | Padrão | Uso |
+|---|---|---|
+| `SIP_BRIDGE_PBX` | — | `host:porta` do PABX; vazio desliga a ponte |
+| `SIP_BRIDGE_PUBLIC_HOST` | — | IP ou nome público anunciado no `Contact`, no `Via` e no SDP |
+| `SIP_BRIDGE_TRUNK_SECRET` | — | senha digest do tronco |
+| `SIP_BRIDGE_LISTEN` | `0.0.0.0:5070` | onde o SIP escuta (UDP) |
+| `SIP_BRIDGE_PUBLIC_PORT` | porta do `LISTEN` | porta SIP pública, se o NAT a trocar |
+| `SIP_BRIDGE_RTP_PORTS` | `33000-33999` | faixa RTP local |
+| `SIP_BRIDGE_STUN_SERVER` | — | `host:porta`; descobre o endereço RTP público por chamada |
+
+O PABX não aprende endereço de mídia de tronco e descarta RTP que chegue de porta
+diferente da anunciada. Atrás de NAT, redirecione `5070/udp` e a faixa RTP inteira para a
+máquina do gateway, com a mesma porta dos dois lados, ou use `SIP_BRIDGE_STUN_SERVER` num
+NAT que preserve o mapeamento.
