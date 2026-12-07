@@ -3,7 +3,9 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -317,8 +319,10 @@ func (c *liveCallAdapter) attach(handle *voip.CallHandle) {
 	go func() {
 		select {
 		case <-handle.Ended():
+			logMediaStats(c.ID(), handle.MediaStats())
 			c.finish("")
 		case <-c.ctx.Done():
+			logMediaStats(c.ID(), handle.MediaStats())
 		}
 	}()
 	c.startVideoPump()
@@ -953,4 +957,8 @@ func waitingRoomFrom(room *signaling.WaitingRoom, inWaitingRoom bool) call.Waiti
 		w.TransactionID = *room.TransactionID
 	}
 	return w
+}
+
+func logMediaStats(callID string, s engine.MediaStats) {
+	slog.Info("call: media stats", "call_id", callID, "stats", fmt.Sprintf("%+v", s))
 }
