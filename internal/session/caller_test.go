@@ -170,3 +170,32 @@ func TestVideoTimestampsFollowDuration(t *testing.T) {
 		t.Fatalf("default ticks: %d", got)
 	}
 }
+
+type endlessSilence struct{}
+
+func (endlessSilence) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func (endlessSilence) Close() error { return nil }
+
+func TestPlayHandsAudioToTheCallInRealTime(t *testing.T) {
+	c := newLiveCallAdapter(&callerAdapter{}, false, false)
+	defer c.release()
+	if err := c.Play(endlessSilence{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*audioFrameInterval)
+	defer cancel()
+	frames := 0
+	for {
+		if _, err := c.audio.Frames().Recv(ctx); err != nil {
+			break
+		}
+		frames++
+	}
+	if frames < 8 || frames > 10 {
+		t.Fatalf("%d frames in %v, want one per %v", frames, 10*audioFrameInterval, audioFrameInterval)
+	}
+}
