@@ -12,7 +12,14 @@ import (
 	"github.com/w3nder/whatsmeow-gateway/internal/call"
 )
 
-const anonymousUser = "anonymous"
+const (
+	anonymousUser     = "anonymous"
+	whatsAppCallIDHdr = "X-WA-Call-Id"
+)
+
+func callIDHeader(t *call.Tracked) sip.Header {
+	return sip.NewHeader(whatsAppCallIDHdr, t.CallID)
+}
 
 type leg struct {
 	b         *Bridge
@@ -133,7 +140,7 @@ func (l *leg) runInbound() {
 	to := &sip.ToHeader{Address: sip.Uri{Scheme: "sip", User: number, Host: l.b.cfg.pbxHost()}, Params: sip.NewParams()}
 
 	dialog, err := l.b.dialogs.Invite(l.ctx, recipient, l.localSDP(opusOfferedType, false),
-		from, to, l.b.contact(number), sip.NewHeader("Content-Type", "application/sdp"))
+		from, to, l.b.contact(number), callIDHeader(t), sip.NewHeader("Content-Type", "application/sdp"))
 	if err != nil {
 		l.b.log.Error("sipbridge: send INVITE", append(l.logger(), "error", err)...)
 		l.hangupWhatsApp()
@@ -259,10 +266,11 @@ func (l *leg) serveOutbound(dialog *sipgo.DialogServerSession, remote remoteMedi
 		select {
 		case <-ringing:
 			ringing = nil
-			_ = dialog.Respond(180, "Ringing", nil, l.b.contact(number))
+			_ = dialog.Respond(180, "Ringing", nil, l.b.contact(number), callIDHeader(l.tracked()))
 		case <-l.answered:
 			res := sip.NewSDPResponseFromRequest(dialog.InviteRequest, l.localSDP(remote.payloadType, false))
 			res.AppendHeader(l.b.contact(number))
+			res.AppendHeader(callIDHeader(l.tracked()))
 			if err := dialog.WriteResponse(res); err != nil {
 				l.b.log.Warn("sipbridge: answer PBX", append(l.logger(), "error", err)...)
 				l.hangupWhatsApp()

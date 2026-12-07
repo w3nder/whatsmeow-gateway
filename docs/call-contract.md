@@ -439,6 +439,11 @@ instância, a nova se registra, e o PABX passa a ligar para ela.
   o número do canal e o `To` traz o destino. O gateway aceita só requisição que chega por
   TLS vinda do IP do PABX e de número registrado nesta instância. Responde `180` quando o
   WhatsApp toca e `200` quando atende.
+- **Identificação.** O gateway manda o `callId` da chamada de WhatsApp no cabeçalho
+  `X-WA-Call-Id`: no INVITE, quando a chamada nasce no WhatsApp, e no `180`/`200`, quando
+  nasce no PABX. O PABX grava esse valor na variável `whatsapp.wacid` do CDR e dos eventos,
+  que é a mesma do WhatsApp oficial. O backend usa essa variável para ligar o atendimento do
+  PABX ao registro da chamada.
 - **Mídia.** O SDP do gateway anuncia o IP local. O PABX trava no endereço de onde o RTP
   chega, e o gateway manda RTP sem parar, inclusive silêncio.
 

@@ -498,6 +498,9 @@ func TestInboundWhatsAppCallReachesThePBX(t *testing.T) {
 	if invite.Recipient.User != testChannel || !strings.EqualFold(invite.Transport(), "tls") {
 		t.Fatalf("request URI %v over %s", invite.Recipient, invite.Transport())
 	}
+	if h := invite.GetHeader("X-WA-Call-Id"); h == nil || h.Value() != "wa-in" {
+		t.Fatalf("X-WA-Call-Id %v", h)
+	}
 	if from := invite.From(); from == nil || from.Address.User != "+5511999990000" {
 		t.Fatalf("From %v", invite.From())
 	}
@@ -602,6 +605,9 @@ func TestOutboundPBXCallOverTheRegisteredConnectionDialsWhatsApp(t *testing.T) {
 	gateway, err := parseRemote(dlg.InviteResponse.Body())
 	if err != nil || gateway.payloadType != 96 {
 		t.Fatalf("gateway answer %+v %v", gateway, err)
+	}
+	if h := dlg.InviteResponse.GetHeader("X-WA-Call-Id"); h == nil || h.Value() != "wa-out" {
+		t.Fatalf("X-WA-Call-Id on 200 %v", h)
 	}
 	if err := dlg.Ack(context.Background()); err != nil {
 		t.Fatal(err)
