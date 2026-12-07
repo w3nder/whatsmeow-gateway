@@ -815,7 +815,11 @@ func (g *gateway) handleCallSignal(channelID string, evt any) {
 	case *events.CallOfferNotice:
 		g.logger.Info("gateway: call offer notice received", "channel_id", channelID, "call_id", e.CallID, "from", e.From.String(), "media", e.Media, "type", e.Type)
 	case *events.UnknownCallEvent:
-		g.logger.Info("gateway: unknown call event received", "channel_id", channelID)
+		tags := make([]string, 0, 2)
+		for _, child := range e.Node.GetChildren() {
+			tags = append(tags, child.Tag)
+		}
+		g.logger.Info("gateway: unknown call event received", "channel_id", channelID, "tag", e.Node.Tag, "children", tags, "attrs", e.Node.Attrs)
 	}
 }
 
