@@ -139,8 +139,13 @@ func (l *leg) runInbound() {
 	recipient := l.b.pbxURI(number)
 	to := &sip.ToHeader{Address: sip.Uri{Scheme: "sip", User: number, Host: l.b.cfg.pbxHost()}, Params: sip.NewParams()}
 
-	dialog, err := l.b.dialogs.Invite(l.ctx, recipient, l.localSDP(opusOfferedType, false),
-		from, to, l.b.contact(number), callIDHeader(t), sip.NewHeader("Content-Type", "application/sdp"))
+	invite := sip.NewRequest(sip.INVITE, recipient)
+	invite.SetTransport(transportTLS)
+	invite.SetBody(l.localSDP(opusOfferedType, false))
+	for _, h := range []sip.Header{from, to, l.b.contact(number), callIDHeader(t), sip.NewHeader("Content-Type", "application/sdp")} {
+		invite.AppendHeader(h)
+	}
+	dialog, err := l.b.dialogs.WriteInvite(l.ctx, invite)
 	if err != nil {
 		l.b.log.Error("sipbridge: send INVITE", append(l.logger(), "error", err)...)
 		l.hangupWhatsApp()

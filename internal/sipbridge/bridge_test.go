@@ -275,7 +275,7 @@ func (p *fakePBX) challenge(req *sip.Request, tx sip.ServerTransaction, status i
 		Cnonce:   creds.Cnonce,
 		Count:    creds.Nc,
 	})
-	if err != nil || want.Response != creds.Response {
+	if err != nil || want.Response != creds.Response || creds.URI != req.Recipient.String() {
 		_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Forbidden", nil))
 		return false
 	}

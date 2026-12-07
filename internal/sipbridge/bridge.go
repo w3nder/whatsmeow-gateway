@@ -214,7 +214,7 @@ func (b *Bridge) pbxURI(user string) sip.Uri {
 		User:      user,
 		Host:      b.cfg.pbxHost(),
 		Port:      b.cfg.pbxPort(),
-		UriParams: tlsParams(),
+		UriParams: sip.NewParams(),
 	}
 }
 
