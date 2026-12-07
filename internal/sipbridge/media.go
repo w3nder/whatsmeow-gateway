@@ -37,6 +37,30 @@ type media struct {
 
 	closeOnce sync.Once
 	done      chan struct{}
+
+	fromWhatsApp atomic.Uint64
+	rtpSent      atomic.Uint64
+	rtpReceived  atomic.Uint64
+	rtpForeign   atomic.Uint64
+	toWhatsApp   atomic.Uint64
+	writeFailed  atomic.Uint64
+	lastForeign  atomic.Pointer[string]
+}
+
+func (m *media) stats() []any {
+	foreign := ""
+	if p := m.lastForeign.Load(); p != nil {
+		foreign = *p
+	}
+	return []any{
+		"from_whatsapp_frames", m.fromWhatsApp.Load(),
+		"rtp_sent", m.rtpSent.Load(),
+		"rtp_received", m.rtpReceived.Load(),
+		"rtp_ignored", m.rtpForeign.Load(),
+		"rtp_ignored_last", foreign,
+		"to_whatsapp_frames", m.toWhatsApp.Load(),
+		"to_whatsapp_failed", m.writeFailed.Load(),
+	}
 }
 
 func openMedia(cfg Config, local netip.Addr) (*media, error) {
@@ -127,6 +151,7 @@ func (m *media) collect(ctx context.Context, audio <-chan []float32) {
 			if !ok {
 				return
 			}
+			m.fromWhatsApp.Add(1)
 			m.pendingMu.Lock()
 			for _, sample := range frame {
 				m.pending = append(m.pending, floatToPCM(sample))
@@ -184,7 +209,9 @@ func (m *media) send(ctx context.Context, encoder *opus.Encoder) {
 		if err != nil {
 			continue
 		}
-		_, _ = m.conn.WriteToUDPAddrPort(raw, remote.addr)
+		if _, err := m.conn.WriteToUDPAddrPort(raw, remote.addr); err == nil {
+			m.rtpSent.Add(1)
+		}
 		seq++
 		timestamp += rtpTicksPerFrame
 	}
@@ -204,13 +231,15 @@ func (m *media) receive(ctx context.Context, decoder *opus.Decoder, stream Audio
 			return
 		}
 		remote := m.remote.Load()
-		if remote == nil || from.Addr().Unmap() != remote.addr.Addr().Unmap() {
-			continue
-		}
 		var packet rtp.Packet
-		if err := packet.Unmarshal(buf[:n]); err != nil || packet.PayloadType != remote.payloadType {
+		perr := packet.Unmarshal(buf[:n])
+		if remote == nil || from.Addr().Unmap() != remote.addr.Addr().Unmap() || perr != nil || packet.PayloadType != remote.payloadType {
+			m.rtpForeign.Add(1)
+			note := fmt.Sprintf("%s pt=%d", from, packet.PayloadType)
+			m.lastForeign.Store(&note)
 			continue
 		}
+		m.rtpReceived.Add(1)
 		if started {
 			gap := packet.SequenceNumber - last
 			if gap == 0 || gap > math.MaxUint16/2 {
@@ -218,7 +247,7 @@ func (m *media) receive(ctx context.Context, decoder *opus.Decoder, stream Audio
 			}
 			for lost := uint16(1); lost < gap && lost <= maxPLCFrames; lost++ {
 				if samples, err := decoder.Decode(nil, pcm[:frameSamples], false); err == nil {
-					_ = stream.WriteAudio(pcmBytes(pcm[:samples]))
+					m.deliver(stream, pcm[:samples])
 				}
 			}
 		}
@@ -228,10 +257,19 @@ func (m *media) receive(ctx context.Context, decoder *opus.Decoder, stream Audio
 		if err != nil {
 			continue
 		}
-		if err := stream.WriteAudio(pcmBytes(pcm[:samples])); err != nil {
+		if !m.deliver(stream, pcm[:samples]) {
 			return
 		}
 	}
+}
+
+func (m *media) deliver(stream AudioStream, samples []int16) bool {
+	if err := stream.WriteAudio(pcmBytes(samples)); err != nil {
+		m.writeFailed.Add(1)
+		return false
+	}
+	m.toWhatsApp.Add(1)
+	return true
 }
 
 func floatToPCM(sample float32) int16 {

@@ -444,6 +444,9 @@ func (l *leg) release() {
 	detach := l.detach
 	m := l.media
 	l.mu.Unlock()
+	if m != nil {
+		fields = append(fields, m.stats()...)
+	}
 	l.b.log.Info("sipbridge: call released", fields...)
 	l.cancel()
 	if detach != nil {
