@@ -10,6 +10,7 @@ const operatorQueueFrames = 50
 
 type outboundAudio struct {
 	recorder *Recorder
+	drops    *dropCounter
 
 	mu     sync.Mutex
 	closed bool
@@ -89,6 +90,7 @@ func (o *outboundAudio) writeOperator(frame []byte) error {
 	if len(o.queue) >= operatorQueueFrames {
 		copy(o.queue, o.queue[1:])
 		o.queue = o.queue[:len(o.queue)-1]
+		o.drops.add()
 	}
 	o.queue = append(o.queue, frame)
 	return nil

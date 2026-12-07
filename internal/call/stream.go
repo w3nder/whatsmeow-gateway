@@ -18,7 +18,8 @@ type Stream struct {
 	video    chan []byte
 	keyframe chan struct{}
 
-	out *outboundAudio
+	out   *outboundAudio
+	drops *dropCounter
 
 	mu     sync.RWMutex
 	closed bool
@@ -80,7 +81,21 @@ func (s *Stream) receiveAudio(frame []float32) {
 
 	select {
 	case s.audio <- frame:
+		return
 	default:
+	}
+
+	// Fila cheia: descarta o pedaço mais antigo e mantém o novo, para o
+	// atraso ficar limitado (~1 s) em vez de a voz atrasar sem parar.
+	select {
+	case <-s.audio:
+	default:
+	}
+	s.drops.add()
+	select {
+	case s.audio <- frame:
+	default:
+		s.drops.add()
 	}
 }
 
@@ -131,6 +146,7 @@ func (m *Manager) AttachStream(channelID, callID string) (*Stream, func(), bool)
 	}
 
 	stream := newStream(t.Live, t.outbound)
+	stream.drops = t.inDrops
 
 	old, attached := t.setStream(stream)
 	if !attached {

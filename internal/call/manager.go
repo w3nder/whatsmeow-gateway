@@ -128,6 +128,8 @@ func (m *Manager) Track(channelID string, lc LiveCall, direction string, record 
 		outbound:  newOutboundAudio(recorder),
 		StartedAt: m.opts.Now(),
 	}
+	t.inDrops = newDropCounter(m.log, channelID, t.CallID, "contact_to_app")
+	t.outbound.drops = newDropCounter(m.log, channelID, t.CallID, "app_to_contact")
 
 	if err := lc.Play(t.outbound); err != nil {
 		m.log.Error("call: subscribe outbound audio",
@@ -304,6 +306,11 @@ func (m *Manager) finish(ctx context.Context, t *Tracked, reason string) {
 			s.close()
 		}
 		_ = t.outbound.Close()
+
+		m.log.Info("call: audio drops summary",
+			"channel_id", t.ChannelID, "call_id", t.CallID,
+			"dropped_contact_to_app", t.inDrops.total(),
+			"dropped_app_to_contact", t.outbound.drops.total())
 
 		evt := m.event(t, EventEnded)
 		evt.Reason = reason

@@ -23,6 +23,7 @@ type Tracked struct {
 	earlyEnd *string
 
 	outbound *outboundAudio
+	inDrops  *dropCounter
 
 	streamMu sync.Mutex
 	Stream   *Stream

@@ -329,6 +329,25 @@ operador" é exatamente o que o peer ouviu, `play` incluído. Frame que o operad
 enfileirou mas a chamada nunca transmitiu (descartado durante um `play`, ou perdido no
 limite da fila) não entra na gravação, porque nunca foi ouvido.
 
+### Fila cheia (áudio dos dois sentidos)
+
+Cada sentido tem uma fila de **50 pedaços de 20 ms (≈ 1 s)**. O tamanho é mantido de
+propósito: fila maior só aumenta o atraso da voz, não melhora o picote.
+
+- **Contato → app:** quando a fila enche, o gateway descarta o pedaço **mais antigo** e
+  mantém o mais novo, para o atraso ficar limitado.
+- **App → contato:** mesma regra (descarta o mais antigo da fila do operador).
+- Cada descarte é contado **por ligação e por sentido**; o contador vive na ligação e
+  sobrevive à reconexão da mídia do app. Não há contador no contrato de eventos.
+
+Linhas de log:
+
+- `call: audio queue full, dropped oldest frame` (aviso) com `channel_id`, `call_id`,
+  `direction` (`contact_to_app` ou `app_to_contact`) e `dropped_total`. Sai no 1º
+  descarte e a cada 100.
+- `call: audio drops summary` (info) ao fim da ligação, com `dropped_contact_to_app` e
+  `dropped_app_to_contact`.
+
 ## Configuração
 
 | Variável | Default | Efeito |
