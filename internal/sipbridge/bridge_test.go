@@ -537,12 +537,14 @@ func TestInboundWhatsAppCallReachesThePBX(t *testing.T) {
 		t.Fatalf("RTP not symmetric: sent from %v, announced %v", from, gateway.addr)
 	}
 
-	raw, _ := (&rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: 1, Timestamp: 960, SSRC: 9}, Payload: opusFrame(t)}).Marshal()
-	if _, err := pbx.rtp.WriteToUDPAddrPort(raw, from.AddrPort()); err != nil {
-		t.Fatal(err)
+	for seq := uint16(1); seq <= 3; seq++ {
+		raw, _ := (&rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: seq, Timestamp: 960 * uint32(seq), SSRC: 9}, Payload: opusFrame(t)}).Marshal()
+		if _, err := pbx.rtp.WriteToUDPAddrPort(raw, from.AddrPort()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if pcm := wait(t, stream.written, "decoded PBX audio"); len(pcm) != 2*frameSamples {
-		t.Fatalf("decoded %d bytes, want %d", len(pcm), 2*frameSamples)
+	if pcm := wait(t, stream.written, "decoded PBX audio"); len(pcm) != 2*whatsAppFrame {
+		t.Fatalf("decoded %d bytes, want one WhatsApp frame of %d", len(pcm), 2*whatsAppFrame)
 	}
 
 	pbx.mu.Lock()

@@ -24,6 +24,7 @@ const (
 	maxOpusPacket     = 1500
 	maxPendingSamples = sampleRate
 	maxPLCFrames      = 5
+	whatsAppFrame     = 960
 )
 
 type media struct {
@@ -220,6 +221,7 @@ func (m *media) send(ctx context.Context, encoder *opus.Encoder) {
 func (m *media) receive(ctx context.Context, decoder *opus.Decoder, stream AudioStream) {
 	buf := make([]byte, 2048)
 	pcm := make([]int16, frameSamples*6)
+	out := make([]int16, 0, 2*whatsAppFrame)
 	var last uint16
 	started := false
 	for {
@@ -247,7 +249,7 @@ func (m *media) receive(ctx context.Context, decoder *opus.Decoder, stream Audio
 			}
 			for lost := uint16(1); lost < gap && lost <= maxPLCFrames; lost++ {
 				if samples, err := decoder.Decode(nil, pcm[:frameSamples], false); err == nil {
-					m.deliver(stream, pcm[:samples])
+					out = append(out, pcm[:samples]...)
 				}
 			}
 		}
@@ -257,8 +259,12 @@ func (m *media) receive(ctx context.Context, decoder *opus.Decoder, stream Audio
 		if err != nil {
 			continue
 		}
-		if !m.deliver(stream, pcm[:samples]) {
-			return
+		out = append(out, pcm[:samples]...)
+		for len(out) >= whatsAppFrame {
+			if !m.deliver(stream, out[:whatsAppFrame]) {
+				return
+			}
+			out = append(out[:0], out[whatsAppFrame:]...)
 		}
 	}
 }
