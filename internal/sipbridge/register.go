@@ -99,7 +99,7 @@ func (b *Bridge) keepRegistered(ctx context.Context, r *registration) {
 			backoff = min(2*backoff, retryMax)
 		default:
 			if !r.live.Swap(true) {
-				b.log.Info("sipbridge: registered", "number", r.number, "expires", granted)
+				b.log.Info("sipbridge: registered", "number", r.number, "expires_s", int(granted.Seconds()))
 			}
 			backoff = retryMin
 			wait = max(wait, minRefresh)
