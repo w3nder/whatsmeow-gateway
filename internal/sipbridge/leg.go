@@ -145,6 +145,7 @@ func (l *leg) runInbound() {
 	for _, h := range []sip.Header{from, to, l.b.contact(number), callIDHeader(t), sip.NewHeader("Content-Type", "application/sdp")} {
 		invite.AppendHeader(h)
 	}
+	l.b.log.Info("sipbridge: sending call to PBX", l.logger()...)
 	dialog, err := l.b.dialogs.WriteInvite(l.ctx, invite)
 	if err != nil {
 		l.b.log.Error("sipbridge: send INVITE", append(l.logger(), "error", err)...)
@@ -216,6 +217,7 @@ func (l *leg) connect(body []byte) bool {
 	if already {
 		return true
 	}
+	l.b.log.Info("sipbridge: call connected", append(l.logger(), "remote_media", remote.addr.String())...)
 	t := l.tracked()
 	if l.direction == directionInbound {
 		if err := t.Live.Answer(); err != nil {
@@ -432,6 +434,7 @@ func (l *leg) refresh(req *sip.Request, tx sip.ServerTransaction) {
 }
 
 func (l *leg) release() {
+	fields := l.logger()
 	l.mu.Lock()
 	if l.released {
 		l.mu.Unlock()
@@ -441,6 +444,7 @@ func (l *leg) release() {
 	detach := l.detach
 	m := l.media
 	l.mu.Unlock()
+	l.b.log.Info("sipbridge: call released", fields...)
 	l.cancel()
 	if detach != nil {
 		detach()
