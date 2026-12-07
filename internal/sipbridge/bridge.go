@@ -20,13 +20,15 @@ import (
 const (
 	userAgentName     = "whatsmeow-gateway"
 	pbxRefreshEvery   = time.Minute
+	reconcileEvery    = 15 * time.Second
 	byeTimeout        = 5 * time.Second
-	listenWait        = 2 * time.Second
 	directionInbound  = "inbound"
 	directionOutbound = "outbound"
+	transportTLS      = "tls"
 )
 
 type Channels interface {
+	Lines() map[string]string
 	Number(channelID string) (string, bool)
 	Dial(ctx context.Context, number, target string, bind func(*call.Tracked)) (*call.Tracked, error)
 }
@@ -40,6 +42,11 @@ type Calls interface {
 	AttachAudio(channelID, callID string) (AudioStream, func(), bool)
 }
 
+type pbxRoute struct {
+	ips   []netip.Addr
+	local netip.Addr
+}
+
 type Bridge struct {
 	cfg      Config
 	calls    Calls
@@ -47,16 +54,18 @@ type Bridge struct {
 	log      *slog.Logger
 
 	ua      *sipgo.UserAgent
-	conn    net.PacketConn
+	client  *sipgo.Client
 	server  *sipgo.Server
 	dialogs *sipgo.DialogUA
-	nonces  *nonceBook
 
-	pbxIPs atomic.Pointer[[]netip.Addr]
+	route atomic.Pointer[pbxRoute]
 
 	ctx    context.Context
 	stop   context.CancelFunc
-	served chan error
+	wakeup chan struct{}
+
+	regMu sync.Mutex
+	regs  map[string]*registration
 
 	mu     sync.Mutex
 	byCall map[string]*leg
@@ -67,7 +76,11 @@ func New(cfg Config, calls Calls, channels Channels, log *slog.Logger) (*Bridge,
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	ua, err := sipgo.NewUA(sipgo.WithUserAgent(userAgentName), sipgo.WithUserAgentHostname(cfg.PublicHost))
+	ua, err := sipgo.NewUA(
+		sipgo.WithUserAgent(userAgentName),
+		sipgo.WithUserAgentHostname(cfg.pbxHost()),
+		sipgo.WithUserAgenTLSConfig(cfg.tlsConfig()),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("sipbridge: user agent: %w", err)
 	}
@@ -75,18 +88,8 @@ func New(cfg Config, calls Calls, channels Channels, log *slog.Logger) (*Bridge,
 	if err != nil {
 		return nil, fmt.Errorf("sipbridge: server: %w", err)
 	}
-	conn, err := net.ListenPacket("udp4", cfg.Listen)
+	client, err := sipgo.NewClient(ua, sipgo.WithClientLogger(log))
 	if err != nil {
-		return nil, fmt.Errorf("sipbridge: listen %s: %w", cfg.Listen, err)
-	}
-	client, err := sipgo.NewClient(ua,
-		sipgo.WithClientLogger(log),
-		sipgo.WithClientHostname(cfg.PublicHost),
-		sipgo.WithClientPort(cfg.PublicPort),
-		sipgo.WithClientConnectionAddr(conn.LocalAddr().String()),
-	)
-	if err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("sipbridge: client: %w", err)
 	}
 	b := &Bridge{
@@ -95,126 +98,143 @@ func New(cfg Config, calls Calls, channels Channels, log *slog.Logger) (*Bridge,
 		channels: channels,
 		log:      log,
 		ua:       ua,
-		conn:     conn,
+		client:   client,
 		server:   server,
-		dialogs: &sipgo.DialogUA{
-			Client: client,
-			ContactHDR: sip.ContactHeader{
-				Address: sip.Uri{User: "gateway", Host: cfg.PublicHost, Port: cfg.PublicPort},
-			},
-		},
-		nonces: newNonceBook(time.Now),
-		byCall: make(map[string]*leg),
-		bySIP:  make(map[string]*leg),
+		dialogs:  &sipgo.DialogUA{Client: client},
+		wakeup:   make(chan struct{}, 1),
+		regs:     make(map[string]*registration),
+		byCall:   make(map[string]*leg),
+		bySIP:    make(map[string]*leg),
 	}
 	b.ctx, b.stop = context.WithCancel(context.Background())
 	if err := b.refreshPBX(b.ctx); err != nil {
-		_ = conn.Close()
+		b.stop()
+		_ = ua.Close()
 		return nil, err
 	}
+	b.dialogs.ContactHDR = *b.contact("gateway")
 	server.OnInvite(b.onInvite)
 	server.OnAck(b.onAck)
 	server.OnBye(b.onBye)
 	server.OnUpdate(b.onUpdate)
 	server.OnOptions(b.onOptions)
-	if err := b.serve(); err != nil {
-		b.stop()
-		_ = conn.Close()
-		return nil, err
-	}
 	return b, nil
-}
-
-func (b *Bridge) serve() error {
-	b.served = make(chan error, 1)
-	go func() { b.served <- b.server.ServeUDP(b.conn) }()
-	addr := b.conn.LocalAddr().String()
-	deadline := time.Now().Add(listenWait)
-	for time.Now().Before(deadline) {
-		if _, err := b.ua.TransportLayer().GetConnection("udp", addr); err == nil {
-			return nil
-		}
-		select {
-		case err := <-b.served:
-			return fmt.Errorf("sipbridge: serve %s: %w", addr, err)
-		case <-time.After(time.Millisecond):
-		}
-	}
-	return fmt.Errorf("sipbridge: %s was not ready after %s", addr, listenWait)
 }
 
 func (b *Bridge) Run(ctx context.Context) error {
 	defer b.stop()
-	go b.keepPBXFresh(ctx)
-	b.log.Info("sipbridge: listening", "addr", b.conn.LocalAddr().String(), "public", fmt.Sprintf("%s:%d", b.cfg.PublicHost, b.cfg.PublicPort), "pbx", b.cfg.PBX)
-	select {
-	case <-ctx.Done():
-		b.hangupAll()
-		_ = b.conn.Close()
-		<-b.served
-		_ = b.ua.Close()
-		return nil
-	case err := <-b.served:
-		_ = b.ua.Close()
-		return fmt.Errorf("sipbridge: serve: %w", err)
+	b.log.Info("sipbridge: started", "pbx", b.cfg.PBX)
+	refresh := time.NewTicker(pbxRefreshEvery)
+	defer refresh.Stop()
+	reconcile := time.NewTicker(reconcileEvery)
+	defer reconcile.Stop()
+	b.reconcile()
+	for {
+		select {
+		case <-ctx.Done():
+			b.hangupAll()
+			b.unregisterAll()
+			_ = b.ua.Close()
+			return nil
+		case <-refresh.C:
+			_ = b.refreshPBX(ctx)
+		case <-reconcile.C:
+			b.reconcile()
+		case <-b.wakeup:
+			b.reconcile()
+		}
 	}
 }
 
-func (b *Bridge) Addr() net.Addr {
-	return b.conn.LocalAddr()
+func (b *Bridge) Refresh() {
+	select {
+	case b.wakeup <- struct{}{}:
+	default:
+	}
 }
 
 func (b *Bridge) refreshPBX(ctx context.Context) error {
 	host := b.cfg.pbxHost()
+	var ips []netip.Addr
 	if ip, err := netip.ParseAddr(host); err == nil {
-		ips := []netip.Addr{ip.Unmap()}
-		b.pbxIPs.Store(&ips)
-		return nil
-	}
-	found, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil || len(found) == 0 {
-		if b.pbxIPs.Load() != nil {
-			b.log.Warn("sipbridge: PBX address refresh failed, keeping the last one", "host", host, "error", err)
-			return nil
+		ips = []netip.Addr{ip.Unmap()}
+	} else {
+		found, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
+		if err != nil || len(found) == 0 {
+			if b.route.Load() != nil {
+				b.log.Warn("sipbridge: PBX address refresh failed, keeping the last one", "host", host, "error", err)
+				return nil
+			}
+			return fmt.Errorf("sipbridge: resolve PBX %q: %w", host, err)
 		}
-		return fmt.Errorf("sipbridge: resolve PBX %q: %w", host, err)
+		for _, ip := range found {
+			ips = append(ips, ip.Unmap())
+		}
 	}
-	ips := make([]netip.Addr, len(found))
-	for i, ip := range found {
-		ips[i] = ip.Unmap()
+	local, err := localAddrFor(ips[0], b.cfg.pbxPort())
+	if err != nil {
+		return err
 	}
-	b.pbxIPs.Store(&ips)
+	b.route.Store(&pbxRoute{ips: ips, local: local})
 	return nil
 }
 
-func (b *Bridge) keepPBXFresh(ctx context.Context) {
-	ticker := time.NewTicker(pbxRefreshEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			_ = b.refreshPBX(ctx)
-		}
+func localAddrFor(remote netip.Addr, port int) (netip.Addr, error) {
+	conn, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(remote, uint16(port))))
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("sipbridge: no route to the PBX: %w", err)
 	}
+	defer conn.Close()
+	return conn.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap(), nil
+}
+
+func (b *Bridge) localIP() netip.Addr {
+	return b.route.Load().local
 }
 
 func (b *Bridge) fromPBX(req *sip.Request) bool {
+	if !strings.EqualFold(req.Transport(), transportTLS) {
+		return false
+	}
 	source, err := netip.ParseAddrPort(req.Source())
 	if err != nil {
 		return false
 	}
-	ips := b.pbxIPs.Load()
-	if ips == nil {
-		return false
-	}
-	for _, ip := range *ips {
+	for _, ip := range b.route.Load().ips {
 		if ip == source.Addr().Unmap() {
 			return true
 		}
 	}
 	return false
+}
+
+func (b *Bridge) pbxURI(user string) sip.Uri {
+	return sip.Uri{
+		Scheme:    "sip",
+		User:      user,
+		Host:      b.cfg.pbxHost(),
+		Port:      b.cfg.pbxPort(),
+		UriParams: tlsParams(),
+	}
+}
+
+func (b *Bridge) contact(number string) *sip.ContactHeader {
+	return &sip.ContactHeader{Address: sip.Uri{
+		Scheme:    "sip",
+		User:      number,
+		Host:      b.localIP().String(),
+		UriParams: tlsParams(),
+	}}
+}
+
+func tlsParams() sip.HeaderParams {
+	params := sip.NewParams()
+	params.Add("transport", transportTLS)
+	return params
+}
+
+func (b *Bridge) secret(number string) string {
+	return lineSecret(b.cfg.SecretKey, number)
 }
 
 func callKey(t *call.Tracked) string {
@@ -362,15 +382,17 @@ func (b *Bridge) onInvite(req *sip.Request, tx sip.ServerTransaction) {
 		respond(tx, req, causeForbidden.status, causeForbidden.reason, nil)
 		return
 	}
-	user, ok := authorizedUser(req, b.cfg.TrunkSecret, b.nonces)
-	if !ok {
-		respond(tx, req, 401, "Unauthorized", nil, b.nonces.challenge())
-		return
+	number := digitsOf(req.Recipient.User)
+	target := ""
+	if to := req.To(); to != nil {
+		target = digitsOf(to.Address.User)
 	}
-	number := digitsOf(user)
-	target := digitsOf(req.Recipient.User)
 	if number == "" || target == "" {
 		respond(tx, req, causeNotFound.status, causeNotFound.reason, nil, causeNotFound.header())
+		return
+	}
+	if !b.registered(number) {
+		respond(tx, req, causeUnavailable.status, causeUnavailable.reason, nil, causeUnavailable.header())
 		return
 	}
 	remote, err := parseRemote(req.Body())

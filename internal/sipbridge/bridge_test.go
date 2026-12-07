@@ -2,12 +2,18 @@ package sipbridge
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/netip"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +21,7 @@ import (
 
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
+	"github.com/icholy/digest"
 	"github.com/pion/rtp"
 	"github.com/w3nder/whatsmeow-voip/opus"
 
@@ -22,11 +29,14 @@ import (
 )
 
 const (
-	testSecret  = "segredo-do-tronco"
 	testChannel = "5521989450711"
 	testPeer    = "5511988887777"
+	testRealm   = "pbx.test"
+	testNonce   = "nonce-1"
 	waitFor     = 5 * time.Second
 )
+
+var testKey = []byte("0123456789abcdef0123456789abcdef")
 
 type fakeLive struct {
 	call.LiveCall
@@ -55,6 +65,10 @@ type fakeStream struct {
 	written chan []byte
 }
 
+func newFakeStream() *fakeStream {
+	return &fakeStream{audio: make(chan []float32, 4), written: make(chan []byte, 16)}
+}
+
 func (s *fakeStream) Audio() <-chan []float32 { return s.audio }
 
 func (s *fakeStream) WriteAudio(frame []byte) error {
@@ -79,10 +93,37 @@ type dialRequest struct {
 }
 
 type fakeChannels struct {
+	mu    sync.Mutex
+	lines map[string]string
 	dials chan dialRequest
 	live  *fakeLive
 	err   error
 	t     chan *call.Tracked
+}
+
+func newFakeChannels() *fakeChannels {
+	return &fakeChannels{
+		lines: map[string]string{testChannel: "channel-1"},
+		dials: make(chan dialRequest, 1),
+		live:  newFakeLive(),
+		t:     make(chan *call.Tracked, 1),
+	}
+}
+
+func (c *fakeChannels) Lines() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[string]string, len(c.lines))
+	for k, v := range c.lines {
+		out[k] = v
+	}
+	return out
+}
+
+func (c *fakeChannels) setLines(lines map[string]string) {
+	c.mu.Lock()
+	c.lines = lines
+	c.mu.Unlock()
 }
 
 func (c *fakeChannels) Number(string) (string, bool) { return testChannel, true }
@@ -98,24 +139,62 @@ func (c *fakeChannels) Dial(_ context.Context, number, target string, bind func(
 	return t, nil
 }
 
+type binding struct {
+	source  string
+	contact sip.Uri
+	expires string
+}
+
 type fakePBX struct {
 	t       *testing.T
 	ua      *sipgo.UserAgent
-	conn    net.PacketConn
+	addr    string
+	roots   *x509.CertPool
 	dialogs *sipgo.DialogUA
 	rtp     *net.UDPConn
 
-	invites chan *sip.Request
-	byes    chan *sip.Request
+	invites   chan *sip.Request
+	byes      chan *sip.Request
+	registers chan binding
 
-	mu     sync.Mutex
-	server *sipgo.DialogServerSession
-	client *sipgo.DialogClientSession
+	mu       sync.Mutex
+	bindings map[string]binding
+	server   *sipgo.DialogServerSession
+	client   *sipgo.DialogClientSession
+}
+
+func selfSigned(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "pbx.test"},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, pool
 }
 
 func newFakePBX(t *testing.T) *fakePBX {
 	t.Helper()
-	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	cert, pool := selfSigned(t)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,22 +202,27 @@ func newFakePBX(t *testing.T) *fakePBX {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := conn.LocalAddr().(*net.UDPAddr).Port
-	ua, _ := sipgo.NewUA(sipgo.WithUserAgentHostname("127.0.0.1"))
+	port := listener.Addr().(*net.TCPAddr).Port
+	ua, _ := sipgo.NewUA(sipgo.WithUserAgentHostname("127.0.0.1"), sipgo.WithUserAgenTLSConfig(&tls.Config{RootCAs: pool}))
 	server, _ := sipgo.NewServer(ua)
-	client, _ := sipgo.NewClient(ua, sipgo.WithClientHostname("127.0.0.1"), sipgo.WithClientConnectionAddr(conn.LocalAddr().String()))
+	client, _ := sipgo.NewClient(ua, sipgo.WithClientHostname("127.0.0.1"))
 	p := &fakePBX{
-		t:    t,
-		ua:   ua,
-		conn: conn,
-		rtp:  rtpConn,
+		t:     t,
+		ua:    ua,
+		addr:  listener.Addr().String(),
+		roots: pool,
+		rtp:   rtpConn,
 		dialogs: &sipgo.DialogUA{
-			Client:     client,
-			ContactHDR: sip.ContactHeader{Address: sip.Uri{User: "pbx", Host: "127.0.0.1", Port: port}},
+			Client:         client,
+			ContactHDR:     sip.ContactHeader{Address: sip.Uri{User: "pbx", Host: "127.0.0.1", Port: port, UriParams: tlsParams()}},
+			RewriteContact: true,
 		},
-		invites: make(chan *sip.Request, 4),
-		byes:    make(chan *sip.Request, 4),
+		invites:   make(chan *sip.Request, 4),
+		byes:      make(chan *sip.Request, 4),
+		registers: make(chan binding, 8),
+		bindings:  make(map[string]binding),
 	}
+	server.OnRegister(p.onRegister)
 	server.OnInvite(p.onInvite)
 	server.OnAck(func(req *sip.Request, tx sip.ServerTransaction) {
 		p.mu.Lock()
@@ -160,26 +244,75 @@ func newFakePBX(t *testing.T) *fakePBX {
 			_ = srv.ReadBye(req, tx)
 		}
 	})
-	go func() { _ = server.ServeUDP(conn) }()
-	deadline := time.Now().Add(waitFor)
-	for {
-		if _, err := ua.TransportLayer().GetConnection("udp", conn.LocalAddr().String()); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("fake PBX never started serving")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	go func() { _ = server.ServeTLS(listener) }()
 	t.Cleanup(func() {
-		_ = conn.Close()
+		_ = listener.Close()
 		_ = rtpConn.Close()
 		_ = ua.Close()
 	})
 	return p
 }
 
-func (p *fakePBX) addr() string { return p.conn.LocalAddr().String() }
+func (p *fakePBX) challenge(req *sip.Request, tx sip.ServerTransaction, status int, header, authHeader string) bool {
+	h := req.GetHeader(authHeader)
+	if h == nil {
+		res := sip.NewResponseFromRequest(req, status, "Unauthorized", nil)
+		res.AppendHeader(sip.NewHeader(header, `Digest realm="`+testRealm+`", nonce="`+testNonce+`", algorithm=MD5, qop="auth"`))
+		_ = tx.Respond(res)
+		return false
+	}
+	creds, err := digest.ParseCredentials(h.Value())
+	if err != nil {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 400, "Bad Request", nil))
+		return false
+	}
+	chal := &digest.Challenge{Realm: testRealm, Nonce: testNonce, Algorithm: "MD5", QOP: []string{"auth"}}
+	want, err := digest.Digest(chal, digest.Options{
+		Method:   string(req.Method),
+		URI:      creds.URI,
+		Username: creds.Username,
+		Password: lineSecret(testKey, creds.Username),
+		Cnonce:   creds.Cnonce,
+		Count:    creds.Nc,
+	})
+	if err != nil || want.Response != creds.Response {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Forbidden", nil))
+		return false
+	}
+	return true
+}
+
+func (p *fakePBX) onRegister(req *sip.Request, tx sip.ServerTransaction) {
+	if !p.challenge(req, tx, 401, "WWW-Authenticate", "Authorization") {
+		return
+	}
+	to := req.To()
+	contact := req.Contact()
+	b := binding{source: req.Source(), expires: req.GetHeader("Expires").Value()}
+	if contact != nil {
+		b.contact = contact.Address
+	}
+	p.mu.Lock()
+	if b.expires == "0" {
+		delete(p.bindings, to.Address.User)
+	} else {
+		p.bindings[to.Address.User] = b
+	}
+	p.mu.Unlock()
+	p.registers <- b
+	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+	if contact != nil {
+		res.AppendHeader(contact)
+	}
+	_ = tx.Respond(res)
+}
+
+func (p *fakePBX) binding(number string) (binding, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	b, ok := p.bindings[number]
+	return b, ok
+}
 
 func (p *fakePBX) sdp() []byte {
 	addr := p.rtp.LocalAddr().(*net.UDPAddr).AddrPort()
@@ -187,6 +320,9 @@ func (p *fakePBX) sdp() []byte {
 }
 
 func (p *fakePBX) onInvite(req *sip.Request, tx sip.ServerTransaction) {
+	if !p.challenge(req, tx, 407, "Proxy-Authenticate", "Proxy-Authorization") {
+		return
+	}
 	p.invites <- req
 	dlg, err := p.dialogs.ReadInvite(req, tx)
 	if err != nil {
@@ -201,27 +337,14 @@ func (p *fakePBX) onInvite(req *sip.Request, tx sip.ServerTransaction) {
 	}
 }
 
-func freeUDPPort(t *testing.T) int {
-	t.Helper()
-	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	return conn.LocalAddr().(*net.UDPAddr).Port
-}
-
 func startBridge(t *testing.T, pbx *fakePBX, calls Calls, channels Channels) *Bridge {
 	t.Helper()
-	port := freeUDPPort(t)
 	cfg := Config{
-		Listen:      net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
-		PublicHost:  "127.0.0.1",
-		PublicPort:  port,
-		PBX:         pbx.addr(),
-		TrunkSecret: testSecret,
-		RTPPortMin:  41000,
-		RTPPortMax:  41999,
+		PBX:        pbx.addr,
+		SecretKey:  testKey,
+		RTPPortMin: 41000,
+		RTPPortMax: 41999,
+		TLS:        &tls.Config{RootCAs: pbx.roots},
 	}
 	b, err := New(cfg, calls, channels, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -261,6 +384,17 @@ func closed(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(waitFor)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func readRTP(t *testing.T, conn *net.UDPConn) (rtp.Packet, *net.UDPAddr) {
 	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(waitFor))
@@ -291,18 +425,78 @@ func opusFrame(t *testing.T) []byte {
 	return out[:n]
 }
 
-func TestInboundWhatsAppCallReachesThePBX(t *testing.T) {
+func registeredBridge(t *testing.T, calls Calls, channels *fakeChannels) (*fakePBX, *Bridge) {
+	t.Helper()
 	pbx := newFakePBX(t)
-	stream := &fakeStream{audio: make(chan []float32, 4), written: make(chan []byte, 16)}
-	b := startBridge(t, pbx, &fakeCalls{stream: stream}, &fakeChannels{})
+	b := startBridge(t, pbx, calls, channels)
+	reg := wait(t, pbx.registers, "REGISTER")
+	if reg.contact.User != testChannel {
+		t.Fatalf("contact %v", reg.contact)
+	}
+	eventually(t, "a live registration", func() bool { return b.registered(testChannel) })
+	return pbx, b
+}
+
+func TestBridgeRegistersEachLineWithItsDerivedSecret(t *testing.T) {
+	channels := newFakeChannels()
+	pbx, b := registeredBridge(t, &fakeCalls{}, channels)
+	if _, ok := pbx.binding(testChannel); !ok {
+		t.Fatal("the PBX has no binding for the line")
+	}
+
+	channels.setLines(map[string]string{})
+	b.Refresh()
+	reg := wait(t, pbx.registers, "unREGISTER")
+	if reg.expires != "0" {
+		t.Fatalf("expires %q, want 0", reg.expires)
+	}
+	eventually(t, "the binding to go away", func() bool {
+		_, ok := pbx.binding(testChannel)
+		return !ok
+	})
+}
+
+func TestBridgeRefusesAWrongSecret(t *testing.T) {
+	pbx := newFakePBX(t)
+	channels := newFakeChannels()
+	cfg := Config{
+		PBX:        pbx.addr,
+		SecretKey:  []byte("ffffffffffffffffffffffffffffffff"),
+		RTPPortMin: 41000,
+		RTPPortMax: 41999,
+		TLS:        &tls.Config{RootCAs: pbx.roots},
+	}
+	b, err := New(cfg, &fakeCalls{}, channels, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = b.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if b.registered(testChannel) {
+		t.Fatal("registered with a wrong secret")
+	}
+}
+
+func TestInboundWhatsAppCallReachesThePBX(t *testing.T) {
+	stream := newFakeStream()
+	pbx, b := registeredBridge(t, &fakeCalls{stream: stream}, newFakeChannels())
 
 	live := newFakeLive()
 	tracked := &call.Tracked{CallID: "wa-in", ChannelID: "channel-1", Direction: call.DirectionInbound, SenderPn: "5511999990000@s.whatsapp.net", Live: live}
 	b.Inbound(tracked)
 
 	invite := wait(t, pbx.invites, "INVITE at the PBX")
-	if invite.Recipient.User != "+"+testChannel {
-		t.Fatalf("request URI user %q", invite.Recipient.User)
+	if invite.Recipient.User != testChannel || !strings.EqualFold(invite.Transport(), "tls") {
+		t.Fatalf("request URI %v over %s", invite.Recipient, invite.Transport())
 	}
 	if from := invite.From(); from == nil || from.Address.User != "+5511999990000" {
 		t.Fatalf("From %v", invite.From())
@@ -322,11 +516,10 @@ func TestInboundWhatsAppCallReachesThePBX(t *testing.T) {
 	}
 
 	raw, _ := (&rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: 1, Timestamp: 960, SSRC: 9}, Payload: opusFrame(t)}).Marshal()
-	if _, err := pbx.rtp.WriteToUDPAddrPort(raw, gateway.addr); err != nil {
+	if _, err := pbx.rtp.WriteToUDPAddrPort(raw, from.AddrPort()); err != nil {
 		t.Fatal(err)
 	}
-	pcm := wait(t, stream.written, "decoded PBX audio")
-	if len(pcm) != 2*frameSamples {
+	if pcm := wait(t, stream.written, "decoded PBX audio"); len(pcm) != 2*frameSamples {
 		t.Fatalf("decoded %d bytes, want %d", len(pcm), 2*frameSamples)
 	}
 
@@ -342,9 +535,8 @@ func TestInboundWhatsAppCallReachesThePBX(t *testing.T) {
 }
 
 func TestInboundWhatsAppEndSendsByeWithReason(t *testing.T) {
-	pbx := newFakePBX(t)
-	stream := &fakeStream{audio: make(chan []float32, 4), written: make(chan []byte, 16)}
-	b := startBridge(t, pbx, &fakeCalls{stream: stream}, &fakeChannels{})
+	stream := newFakeStream()
+	pbx, b := registeredBridge(t, &fakeCalls{stream: stream}, newFakeChannels())
 
 	live := newFakeLive()
 	tracked := &call.Tracked{CallID: "wa-in", ChannelID: "channel-1", Direction: call.DirectionInbound, SenderPn: "5511999990000@s.whatsapp.net", Live: live}
@@ -360,11 +552,19 @@ func TestInboundWhatsAppEndSendsByeWithReason(t *testing.T) {
 	}
 }
 
-func dialFromPBX(t *testing.T, pbx *fakePBX, b *Bridge, password string) (*sipgo.DialogClientSession, error) {
+func dialFromPBX(t *testing.T, pbx *fakePBX, target string) (*sipgo.DialogClientSession, error) {
 	t.Helper()
-	port := b.Addr().(*net.UDPAddr).Port
-	recipient := sip.Uri{Scheme: "sip", User: testPeer, Host: "127.0.0.1", Port: port}
-	dlg, err := pbx.dialogs.Invite(context.Background(), recipient, pbx.sdp(), sip.NewHeader("Content-Type", "application/sdp"))
+	reg, ok := pbx.binding(testChannel)
+	if !ok {
+		t.Fatal("no binding to dial")
+	}
+	req := sip.NewRequest(sip.INVITE, reg.contact)
+	req.SetTransport("tls")
+	req.SetDestination(reg.source)
+	req.SetBody(pbx.sdp())
+	req.AppendHeader(&sip.ToHeader{Address: sip.Uri{Scheme: "sip", User: target, Host: "127.0.0.1"}, Params: sip.NewParams()})
+	req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+	dlg, err := pbx.dialogs.WriteInvite(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,20 +573,18 @@ func dialFromPBX(t *testing.T, pbx *fakePBX, b *Bridge, password string) (*sipgo
 	pbx.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), waitFor)
 	defer cancel()
-	return dlg, dlg.WaitAnswer(ctx, sipgo.AnswerOptions{Username: testChannel, Password: password})
+	return dlg, dlg.WaitAnswer(ctx, sipgo.AnswerOptions{})
 }
 
-func TestOutboundPBXCallDialsWhatsApp(t *testing.T) {
-	pbx := newFakePBX(t)
-	stream := &fakeStream{audio: make(chan []float32, 4), written: make(chan []byte, 16)}
-	channels := &fakeChannels{dials: make(chan dialRequest, 1), live: newFakeLive(), t: make(chan *call.Tracked, 1)}
-	b := startBridge(t, pbx, &fakeCalls{stream: stream}, channels)
+func TestOutboundPBXCallOverTheRegisteredConnectionDialsWhatsApp(t *testing.T) {
+	channels := newFakeChannels()
+	pbx, b := registeredBridge(t, &fakeCalls{stream: newFakeStream()}, channels)
 
 	answered := make(chan error, 1)
 	var dlg *sipgo.DialogClientSession
 	go func() {
 		var err error
-		dlg, err = dialFromPBX(t, pbx, b, testSecret)
+		dlg, err = dialFromPBX(t, pbx, testPeer)
 		answered <- err
 	}()
 
@@ -408,8 +606,7 @@ func TestOutboundPBXCallDialsWhatsApp(t *testing.T) {
 	if err := dlg.Ack(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	packet, _ := readRTP(t, pbx.rtp)
-	if packet.PayloadType != 96 {
+	if packet, _ := readRTP(t, pbx.rtp); packet.PayloadType != 96 {
 		t.Fatalf("payload type %d", packet.PayloadType)
 	}
 
@@ -421,13 +618,12 @@ func TestOutboundPBXCallDialsWhatsApp(t *testing.T) {
 }
 
 func TestOutboundRejectedOnWhatsAppMapsTo486(t *testing.T) {
-	pbx := newFakePBX(t)
-	channels := &fakeChannels{dials: make(chan dialRequest, 1), live: newFakeLive(), t: make(chan *call.Tracked, 1)}
-	b := startBridge(t, pbx, &fakeCalls{}, channels)
+	channels := newFakeChannels()
+	pbx, b := registeredBridge(t, &fakeCalls{}, channels)
 
 	answered := make(chan error, 1)
 	go func() {
-		_, err := dialFromPBX(t, pbx, b, testSecret)
+		_, err := dialFromPBX(t, pbx, testPeer)
 		answered <- err
 	}()
 	wait(t, channels.dials, "WhatsApp dial")
@@ -444,30 +640,13 @@ func TestOutboundRejectedOnWhatsAppMapsTo486(t *testing.T) {
 }
 
 func TestOutboundUnknownNumberMapsTo404(t *testing.T) {
-	pbx := newFakePBX(t)
-	channels := &fakeChannels{dials: make(chan dialRequest, 1), err: ErrNotOnWhatsApp}
-	b := startBridge(t, pbx, &fakeCalls{}, channels)
+	channels := newFakeChannels()
+	channels.err = ErrNotOnWhatsApp
+	pbx, _ := registeredBridge(t, &fakeCalls{}, channels)
 
-	_, err := dialFromPBX(t, pbx, b, testSecret)
+	_, err := dialFromPBX(t, pbx, testPeer)
 	var refused *sipgo.ErrDialogResponse
 	if !errors.As(err, &refused) || refused.Res.StatusCode != 404 {
 		t.Fatalf("got %v, want 404", err)
-	}
-}
-
-func TestOutboundWrongSecretIsRefused(t *testing.T) {
-	pbx := newFakePBX(t)
-	channels := &fakeChannels{dials: make(chan dialRequest, 1)}
-	b := startBridge(t, pbx, &fakeCalls{}, channels)
-
-	_, err := dialFromPBX(t, pbx, b, "errado")
-	var refused *sipgo.ErrDialogResponse
-	if !errors.As(err, &refused) || refused.Res.StatusCode != 401 {
-		t.Fatalf("got %v, want 401", err)
-	}
-	select {
-	case d := <-channels.dials:
-		t.Fatalf("dialed WhatsApp without valid credentials: %+v", d)
-	default:
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
-	"github.com/pion/stun/v3"
 	"github.com/w3nder/whatsmeow-voip/opus"
 )
 
@@ -26,7 +24,6 @@ const (
 	maxOpusPacket     = 1500
 	maxPendingSamples = sampleRate
 	maxPLCFrames      = 5
-	stunTimeout       = 2 * time.Second
 )
 
 type media struct {
@@ -42,25 +39,16 @@ type media struct {
 	done      chan struct{}
 }
 
-func openMedia(ctx context.Context, cfg Config) (*media, error) {
+func openMedia(cfg Config, local netip.Addr) (*media, error) {
 	conn, err := listenRTP(cfg)
 	if err != nil {
 		return nil, err
 	}
-	local := conn.LocalAddr().(*net.UDPAddr)
-	public, err := publicAddr(ctx, cfg, conn, uint16(local.Port))
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return &media{conn: conn, public: public, done: make(chan struct{})}, nil
+	port := uint16(conn.LocalAddr().(*net.UDPAddr).Port)
+	return &media{conn: conn, public: netip.AddrPortFrom(local, port), done: make(chan struct{})}, nil
 }
 
 func listenRTP(cfg Config) (*net.UDPConn, error) {
-	host, _, err := net.SplitHostPort(cfg.Listen)
-	if err != nil {
-		return nil, fmt.Errorf("sipbridge: listen address %q: %w", cfg.Listen, err)
-	}
 	span := (cfg.RTPPortMax - cfg.RTPPortMin) / 2
 	start, err := rand.Int(rand.Reader, big.NewInt(int64(span+1)))
 	if err != nil {
@@ -71,76 +59,12 @@ func listenRTP(cfg Config) (*net.UDPConn, error) {
 		if port > cfg.RTPPortMax {
 			continue
 		}
-		conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(host), Port: port})
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
 		if err == nil {
 			return conn, nil
 		}
 	}
 	return nil, fmt.Errorf("sipbridge: no free RTP port in %d-%d", cfg.RTPPortMin, cfg.RTPPortMax)
-}
-
-func publicAddr(ctx context.Context, cfg Config, conn *net.UDPConn, localPort uint16) (netip.AddrPort, error) {
-	if cfg.STUNServer != "" {
-		return stunMapped(ctx, conn, cfg.STUNServer)
-	}
-	ip, err := resolveIP(ctx, cfg.PublicHost)
-	if err != nil {
-		return netip.AddrPort{}, err
-	}
-	return netip.AddrPortFrom(ip, localPort), nil
-}
-
-func resolveIP(ctx context.Context, host string) (netip.Addr, error) {
-	if ip, err := netip.ParseAddr(host); err == nil {
-		return ip, nil
-	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
-	if err != nil || len(ips) == 0 {
-		return netip.Addr{}, fmt.Errorf("sipbridge: resolve %q: %w", host, err)
-	}
-	return ips[0].Unmap(), nil
-}
-
-func stunMapped(ctx context.Context, conn *net.UDPConn, server string) (netip.AddrPort, error) {
-	addr, err := net.ResolveUDPAddr("udp4", server)
-	if err != nil {
-		return netip.AddrPort{}, fmt.Errorf("sipbridge: resolve STUN server %q: %w", server, err)
-	}
-	request := stun.MustBuild(stun.TransactionID, stun.BindingRequest)
-	deadline := time.Now().Add(stunTimeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
-	if err := conn.SetReadDeadline(deadline); err != nil {
-		return netip.AddrPort{}, err
-	}
-	if _, err := conn.WriteToUDP(request.Raw, addr); err != nil {
-		return netip.AddrPort{}, fmt.Errorf("sipbridge: STUN request: %w", err)
-	}
-	buf := make([]byte, 1500)
-	for {
-		n, from, err := conn.ReadFromUDP(buf)
-		if err != nil {
-			return netip.AddrPort{}, fmt.Errorf("sipbridge: STUN response: %w", err)
-		}
-		if !from.IP.Equal(addr.IP) {
-			continue
-		}
-		response := &stun.Message{Raw: append([]byte(nil), buf[:n]...)}
-		if err := response.Decode(); err != nil || response.TransactionID != request.TransactionID {
-			continue
-		}
-		var mapped stun.XORMappedAddress
-		if err := mapped.GetFrom(response); err != nil {
-			return netip.AddrPort{}, fmt.Errorf("sipbridge: STUN response without mapped address: %w", err)
-		}
-		ip, ok := netip.AddrFromSlice(mapped.IP)
-		if !ok {
-			return netip.AddrPort{}, errors.New("sipbridge: STUN mapped address is invalid")
-		}
-		return netip.AddrPortFrom(ip.Unmap(), uint16(mapped.Port)), nil
-	}
 }
 
 func (m *media) setRemote(r remoteMedia) {

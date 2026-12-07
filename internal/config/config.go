@@ -1,8 +1,8 @@
 package config
 
 import (
+	"encoding/base64"
 	"fmt"
-	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	defaultSIPListen   = "0.0.0.0:5070"
 	defaultSIPRTPPorts = "33000-33999"
+	liteSecretKeyBytes = 32
 )
 
 type Config struct {
@@ -95,26 +95,13 @@ func loadSIP() (*sipbridge.Config, error) {
 	if pbx == "" {
 		return nil, nil
 	}
-	cfg := sipbridge.Config{
-		Listen:      envOr("SIP_BRIDGE_LISTEN", defaultSIPListen),
-		PublicHost:  os.Getenv("SIP_BRIDGE_PUBLIC_HOST"),
-		PBX:         pbx,
-		TrunkSecret: os.Getenv("SIP_BRIDGE_TRUNK_SECRET"),
-		STUNServer:  os.Getenv("SIP_BRIDGE_STUN_SERVER"),
+	key, err := base64.StdEncoding.DecodeString(os.Getenv("LITE_SIP_SECRET_KEY"))
+	if err != nil || len(key) != liteSecretKeyBytes {
+		return nil, fmt.Errorf("LITE_SIP_SECRET_KEY must be base64 of %d bytes when SIP_BRIDGE_PBX is set", liteSecretKeyBytes)
 	}
-	_, listenPort, err := net.SplitHostPort(cfg.Listen)
-	if err != nil {
-		return nil, fmt.Errorf("SIP_BRIDGE_LISTEN must be host:port, got %q", cfg.Listen)
-	}
-	publicPort := envOr("SIP_BRIDGE_PUBLIC_PORT", listenPort)
-	if cfg.PublicPort, err = strconv.Atoi(publicPort); err != nil {
-		return nil, fmt.Errorf("SIP_BRIDGE_PUBLIC_PORT must be a port, got %q", publicPort)
-	}
+	cfg := sipbridge.Config{PBX: pbx, SecretKey: key}
 	if cfg.RTPPortMin, cfg.RTPPortMax, err = sipbridge.ParsePortRange(envOr("SIP_BRIDGE_RTP_PORTS", defaultSIPRTPPorts)); err != nil {
 		return nil, err
-	}
-	if cfg.PublicHost == "" || cfg.TrunkSecret == "" {
-		return nil, fmt.Errorf("SIP_BRIDGE_PUBLIC_HOST and SIP_BRIDGE_TRUNK_SECRET are required when SIP_BRIDGE_PBX is set")
 	}
 	return &cfg, nil
 }

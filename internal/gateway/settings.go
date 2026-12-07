@@ -60,6 +60,7 @@ func (g *gateway) SettingsHandler(ctx context.Context, cmd amqp.SettingsCommand)
 		return nil
 	}
 	g.settings.Set(cmd.ChannelID, next)
+	g.refreshSIP()
 
 	g.logger.Info("gateway: channel settings applied",
 		"channel_id", cmd.ChannelID,

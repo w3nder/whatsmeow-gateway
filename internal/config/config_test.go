@@ -44,23 +44,22 @@ func TestSIPBridgeIsOffWithoutAPBX(t *testing.T) {
 
 func TestSIPBridgeReadsTheEnvironmentWithDefaults(t *testing.T) {
 	requiredEnv(t)
-	t.Setenv("SIP_BRIDGE_PBX", "sip.ligue.dev:5060")
-	t.Setenv("SIP_BRIDGE_PUBLIC_HOST", "200.152.5.61")
-	t.Setenv("SIP_BRIDGE_TRUNK_SECRET", "s")
+	t.Setenv("SIP_BRIDGE_PBX", "sip.ligue.dev:5061")
+	t.Setenv("LITE_SIP_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 	c, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.SIP == nil || c.SIP.Listen != "0.0.0.0:5070" || c.SIP.PublicPort != 5070 || c.SIP.RTPPortMin != 33000 || c.SIP.RTPPortMax != 33999 {
+	if c.SIP == nil || c.SIP.PBX != "sip.ligue.dev:5061" || len(c.SIP.SecretKey) != 32 || c.SIP.RTPPortMin != 33000 || c.SIP.RTPPortMax != 33999 {
 		t.Fatalf("SIP = %+v", c.SIP)
 	}
 }
 
-func TestSIPBridgeRequiresTheSecret(t *testing.T) {
+func TestSIPBridgeRequiresTheSecretKey(t *testing.T) {
 	requiredEnv(t)
-	t.Setenv("SIP_BRIDGE_PBX", "sip.ligue.dev:5060")
-	t.Setenv("SIP_BRIDGE_PUBLIC_HOST", "200.152.5.61")
+	t.Setenv("SIP_BRIDGE_PBX", "sip.ligue.dev:5061")
+	t.Setenv("LITE_SIP_SECRET_KEY", "curta")
 	if _, err := config.Load(); err == nil {
-		t.Fatal("want an error without SIP_BRIDGE_TRUNK_SECRET")
+		t.Fatal("want an error with an invalid LITE_SIP_SECRET_KEY")
 	}
 }

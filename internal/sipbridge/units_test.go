@@ -5,10 +5,6 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/emiago/sipgo/sip"
-	"github.com/icholy/digest"
 )
 
 const pbxOffer = "v=0\r\n" +
@@ -55,39 +51,10 @@ func TestLocalSDPRoundTrip(t *testing.T) {
 	}
 }
 
-func TestDigestAcceptsTheTrunkSecret(t *testing.T) {
-	nonces := newNonceBook(time.Now)
-	chal, err := digest.ParseChallenge(nonces.challenge().Value())
-	if err != nil {
-		t.Fatal(err)
-	}
-	sign := func(password string) *sip.Request {
-		creds, err := digest.Digest(chal, digest.Options{Method: "INVITE", URI: "sip:5511988887777@gateway", Username: "5521989450711", Password: password})
-		if err != nil {
-			t.Fatal(err)
-		}
-		req := sip.NewRequest(sip.INVITE, sip.Uri{User: "5511988887777", Host: "gateway"})
-		req.AppendHeader(sip.NewHeader("Authorization", creds.String()))
-		return req
-	}
-	if user, ok := authorizedUser(sign("segredo"), "segredo", nonces); !ok || user != "5521989450711" {
-		t.Fatalf("valid credentials refused: %q %v", user, ok)
-	}
-	if _, ok := authorizedUser(sign("errado"), "segredo", nonces); ok {
-		t.Fatal("wrong password accepted")
-	}
-}
-
-func TestDigestRejectsExpiredNonce(t *testing.T) {
-	now := time.Now()
-	nonces := newNonceBook(func() time.Time { return now })
-	chal, _ := digest.ParseChallenge(nonces.challenge().Value())
-	creds, _ := digest.Digest(chal, digest.Options{Method: "INVITE", URI: "sip:x@y", Username: "u", Password: "p"})
-	req := sip.NewRequest(sip.INVITE, sip.Uri{User: "x", Host: "y"})
-	req.AppendHeader(sip.NewHeader("Authorization", creds.String()))
-	now = now.Add(nonceLifetime + time.Second)
-	if _, ok := authorizedUser(req, "p", nonces); ok {
-		t.Fatal("expired nonce accepted")
+func TestLineSecretMatchesTheSharedVector(t *testing.T) {
+	got := lineSecret([]byte("0123456789abcdef0123456789abcdef"), "5521989450711")
+	if got != "WVayXPtxMjxezPEaJLC4cHXNVlhV33SF-r4SHhbt0Hc" {
+		t.Fatalf("lineSecret = %q", got)
 	}
 }
 

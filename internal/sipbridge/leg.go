@@ -17,6 +17,7 @@ const anonymousUser = "anonymous"
 type leg struct {
 	b         *Bridge
 	direction string
+	number    string
 	ctx       context.Context
 	cancel    context.CancelFunc
 
@@ -76,7 +77,7 @@ func (l *leg) logger() []any {
 }
 
 func (l *leg) openMedia() (*media, error) {
-	m, err := openMedia(l.ctx, l.b.cfg)
+	m, err := openMedia(l.b.cfg, l.b.localIP())
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +112,7 @@ func (l *leg) runInbound() {
 		l.release()
 		return
 	}
+	l.number = number
 	if _, err := l.openMedia(); err != nil {
 		l.b.log.Error("sipbridge: open media", append(l.logger(), "error", err)...)
 		l.hangupWhatsApp()
@@ -123,15 +125,15 @@ func (l *leg) runInbound() {
 		callerUser = "+" + caller
 	}
 	from := &sip.FromHeader{
-		Address: sip.Uri{Scheme: "sip", User: callerUser, Host: l.b.cfg.PublicHost, Port: l.b.cfg.PublicPort},
+		Address: sip.Uri{Scheme: "sip", User: callerUser, Host: l.b.cfg.pbxHost()},
 		Params:  sip.NewParams(),
 	}
 	from.Params.Add("tag", sip.GenerateTagN(16))
-	recipient := sip.Uri{Scheme: "sip", User: "+" + number, Host: l.b.cfg.pbxHost(), Port: l.b.cfg.pbxPort()}
-	to := &sip.ToHeader{Address: recipient, Params: sip.NewParams()}
+	recipient := l.b.pbxURI(number)
+	to := &sip.ToHeader{Address: sip.Uri{Scheme: "sip", User: number, Host: l.b.cfg.pbxHost()}, Params: sip.NewParams()}
 
 	dialog, err := l.b.dialogs.Invite(l.ctx, recipient, l.localSDP(opusOfferedType, false),
-		from, to, sip.NewHeader("Content-Type", "application/sdp"))
+		from, to, l.b.contact(number), sip.NewHeader("Content-Type", "application/sdp"))
 	if err != nil {
 		l.b.log.Error("sipbridge: send INVITE", append(l.logger(), "error", err)...)
 		l.hangupWhatsApp()
@@ -152,6 +154,8 @@ func (l *leg) runInbound() {
 			}
 			return nil
 		},
+		Username: number,
+		Password: l.b.secret(number),
 	})
 	if err != nil {
 		var refused *sipgo.ErrDialogResponse
@@ -230,6 +234,7 @@ func (l *leg) startMedia() bool {
 func (l *leg) serveOutbound(dialog *sipgo.DialogServerSession, remote remoteMedia, number, target string) {
 	l.mu.Lock()
 	l.uas = dialog
+	l.number = number
 	l.mu.Unlock()
 	_ = dialog.Respond(100, "Trying", nil)
 
@@ -254,9 +259,11 @@ func (l *leg) serveOutbound(dialog *sipgo.DialogServerSession, remote remoteMedi
 		select {
 		case <-ringing:
 			ringing = nil
-			_ = dialog.Respond(180, "Ringing", nil)
+			_ = dialog.Respond(180, "Ringing", nil, l.b.contact(number))
 		case <-l.answered:
-			if err := dialog.RespondSDP(l.localSDP(remote.payloadType, false)); err != nil {
+			res := sip.NewSDPResponseFromRequest(dialog.InviteRequest, l.localSDP(remote.payloadType, false))
+			res.AppendHeader(l.b.contact(number))
+			if err := dialog.WriteResponse(res); err != nil {
 				l.b.log.Warn("sipbridge: answer PBX", append(l.logger(), "error", err)...)
 				l.hangupWhatsApp()
 				l.release()
@@ -400,7 +407,7 @@ func (l *leg) refresh(req *sip.Request, tx sip.ServerTransaction) {
 	if req.IsInvite() || len(req.Body()) > 0 {
 		sdpBody = l.localSDP(payloadType, true)
 	}
-	headers := []sip.Header{sip.HeaderClone(&l.b.dialogs.ContactHDR)}
+	headers := []sip.Header{l.b.contact(l.number)}
 	if expires := req.GetHeader("Session-Expires"); expires != nil {
 		value := expires.Value()
 		if !strings.Contains(value, "refresher") {

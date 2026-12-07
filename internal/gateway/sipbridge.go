@@ -24,6 +24,24 @@ func (s sipChannels) Number(channelID string) (string, bool) {
 	return jid.User, true
 }
 
+func (s sipChannels) Lines() map[string]string {
+	lines := make(map[string]string)
+	for _, channelID := range s.g.manager.Channels() {
+		settings := s.g.settings.For(channelID)
+		if !settings.SIPTrunk || !settings.ReceiveCalls {
+			continue
+		}
+		client, err := s.g.waClientFor(channelID)
+		if err != nil || !client.IsConnected() || !client.IsLoggedIn() {
+			continue
+		}
+		if number, ok := s.Number(channelID); ok {
+			lines[number] = channelID
+		}
+	}
+	return lines
+}
+
 func (s sipChannels) Dial(ctx context.Context, number, target string, bind func(*call.Tracked)) (*call.Tracked, error) {
 	channelID, ok := s.channelFor(number)
 	if !ok {
@@ -74,6 +92,12 @@ func (s sipCalls) AttachAudio(channelID, callID string) (sipbridge.AudioStream, 
 	return stream, detach, true
 }
 
+func (g *gateway) refreshSIP() {
+	if g.sip != nil {
+		g.sip.Refresh()
+	}
+}
+
 func (g *gateway) startSIPBridge(ctx context.Context, cfg *sipbridge.Config) error {
 	if cfg == nil {
 		return nil
@@ -83,6 +107,7 @@ func (g *gateway) startSIPBridge(ctx context.Context, cfg *sipbridge.Config) err
 		return err
 	}
 	g.calls.UseSIP(bridge)
+	g.sip = bridge
 	go func() {
 		if err := bridge.Run(ctx); err != nil {
 			g.logger.Error("gateway: SIP bridge stopped", "error", err)

@@ -418,16 +418,29 @@ Regras:
 ## Ponte SIP
 
 Com `sipTrunk: true` no canal (ver `settings-contract.md`) e a instância configurada com
-`SIP_BRIDGE_*`, a chamada de voz não toca para o operador: o gateway a entrega ao PABX
-como tronco SIP, com Opus a 20 ms.
+`SIP_BRIDGE_PBX`, a chamada de voz não toca para o operador: o gateway a entrega ao PABX,
+com Opus a 20 ms.
 
-- **WhatsApp → PABX.** O gateway manda `INVITE sip:+<número do canal>@<PABX>` com
-  `From: +<quem ligou>`. Atende o WhatsApp no `183` com SDP ou no `200`. Fim de um lado
-  derruba o outro (`CANCEL` antes do atendimento, `BYE` depois).
-- **PABX → WhatsApp.** O PABX manda `INVITE sip:<destino>@<gateway>`. O gateway aceita só
-  do IP do PABX e desafia com digest; o usuário do digest é o número do canal que liga
-  e a senha é a do tronco. O gateway responde `180` quando o WhatsApp toca e `200`
-  quando atende.
+O gateway é só cliente. Cada instância abre uma conexão TLS com o PABX e registra
+(`REGISTER`) o número de cada canal conectado nela que tem o tronco ligado, como um softphone.
+O PABX liga para o contato registrado, pela mesma conexão. Com isso a instância não precisa
+de porta aberta, IP público nem cadastro no firewall do PABX. Quando o canal muda de
+instância, a nova se registra, e o PABX passa a ligar para ela.
+
+- **Senha.** A senha digest de cada número é derivada:
+  `base64url_sem_padding(HMAC-SHA256(LITE_SIP_SECRET_KEY, número))`. O número vai em
+  dígitos, sem `+`. O sender-go calcula a mesma senha e a cadastra no PABX. Nenhuma senha
+  passa pelo comando de settings.
+- **WhatsApp → PABX.** `INVITE sip:<número do canal>@<PABX>;transport=tls` com
+  `From: +<quem ligou>`, e digest em resposta ao `407`. O gateway atende o WhatsApp no `183`
+  com SDP ou no `200`. Fim de um lado derruba o outro (`CANCEL` antes do atendimento,
+  `BYE` depois).
+- **PABX → WhatsApp.** O PABX manda o `INVITE` pela conexão do registro: o user da R-URI é
+  o número do canal e o `To` traz o destino. O gateway aceita só requisição que chega por
+  TLS vinda do IP do PABX e de número registrado nesta instância. Responde `180` quando o
+  WhatsApp toca e `200` quando atende.
+- **Mídia.** O SDP do gateway anuncia o IP local. O PABX trava no endereço de onde o RTP
+  chega, e o gateway manda RTP sem parar, inclusive silêncio.
 
 Os eventos continuam saindo como numa chamada comum (`incoming` ou `ringing`, `accepted`,
 `ended`, `recording`), todos com `handler: "sip"`. O `hangup` do backend continua valendo;
@@ -448,15 +461,6 @@ Fim da chamada no WhatsApp antes do atendimento vira resposta SIP com `Reason: Q
 
 | Variável | Padrão | Uso |
 |---|---|---|
-| `SIP_BRIDGE_PBX` | — | `host:porta` do PABX; vazio desliga a ponte |
-| `SIP_BRIDGE_PUBLIC_HOST` | — | IP ou nome público anunciado no `Contact`, no `Via` e no SDP |
-| `SIP_BRIDGE_TRUNK_SECRET` | — | senha digest do tronco |
-| `SIP_BRIDGE_LISTEN` | `0.0.0.0:5070` | onde o SIP escuta (UDP) |
-| `SIP_BRIDGE_PUBLIC_PORT` | porta do `LISTEN` | porta SIP pública, se o NAT a trocar |
+| `SIP_BRIDGE_PBX` | — | `host:porta` TLS do PABX, por exemplo `sip.ligue.dev:5061`; vazio desliga a ponte |
+| `LITE_SIP_SECRET_KEY` | — | base64 de 32 bytes, a mesma do sender-go e de todas as instâncias |
 | `SIP_BRIDGE_RTP_PORTS` | `33000-33999` | faixa RTP local |
-| `SIP_BRIDGE_STUN_SERVER` | — | `host:porta`; descobre o endereço RTP público por chamada |
-
-O PABX não aprende endereço de mídia de tronco e descarta RTP que chegue de porta
-diferente da anunciada. Atrás de NAT, redirecione `5070/udp` e a faixa RTP inteira para a
-máquina do gateway, com a mesma porta dos dois lados, ou use `SIP_BRIDGE_STUN_SERVER` num
-NAT que preserve o mapeamento.

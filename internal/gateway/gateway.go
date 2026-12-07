@@ -68,6 +68,7 @@ type gateway struct {
 	groups               *groupinfo.Cache
 	pacer                *channelPacer
 	calls                *call.Manager
+	sip                  *sipbridge.Bridge
 	settings             *channelsettings.Map
 	importer             *history.Importer
 	instanceID           string
@@ -838,12 +839,14 @@ func (g *gateway) handleConnectionEvent(channelID string, evt any) {
 	case *events.Connected:
 		g.logger.Info("gateway: channel socket connected", "channel_id", channelID)
 		g.publishChannelStatus(channelID, "connected", "")
+		g.refreshSIP()
 	case *events.Disconnected:
 		if _, gone := g.loggedOut.Load(channelID); gone {
 			return
 		}
 		g.logger.Warn("gateway: channel socket disconnected, auto-reconnect running", "channel_id", channelID)
 		g.publishChannelStatus(channelID, "disconnected", "socket disconnected")
+		g.refreshSIP()
 	case *events.KeepAliveTimeout:
 		g.logger.Warn("gateway: channel keepalive timed out",
 			"channel_id", channelID,
@@ -1001,6 +1004,7 @@ func (g *gateway) tenantFor(channelID string) string {
 func (g *gateway) forgetChannel(ctx context.Context, channelID string) {
 	g.clearTenant(channelID)
 	g.settings.Clear(channelID)
+	g.refreshSIP()
 	if err := g.registry.Delete(ctx, channelID); err != nil {
 		g.logger.Error("gateway: delete the channel session", "channel_id", channelID, "error", err)
 	}

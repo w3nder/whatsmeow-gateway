@@ -32,7 +32,7 @@ consumida em série por `whatsmeow-gateway.settings`. Comando malformado, sem `t
 | `listenGroups` | bool | `false`: o canal descarta mensagem, recibo e evento de participantes de qualquer grupo (`@g.us`) antes de mapear; comandos de saída para grupo continuam funcionando. Ausente: `true` |
 | `receiveCalls` | bool | `false`: a chamada é recusada no ato, sem tocar para o operador. Ausente: `true` |
 | `callRejectMessage` | string ou `null` | texto (sem espaços nas pontas) enviado a quem ligou, só com `receiveCalls: false`. `null`, ausente ou vazio: nenhuma mensagem |
-| `sipTrunk` | bool | `true`: as chamadas de voz do canal vão para o PABX pela ponte SIP em vez de tocar para o operador, e o PABX pode ligar por este número. `receiveCalls: false` continua vencendo. Só tem efeito numa instância com `SIP_BRIDGE_PBX` configurado. Ausente: `false` |
+| `sipTrunk` | bool | `true`: as chamadas de voz do canal vão para o PABX pela ponte SIP em vez de tocar para o operador, e o PABX pode ligar por este número. `receiveCalls: false` continua vencendo. Só tem efeito numa instância com `SIP_BRIDGE_PBX` configurado; a instância registra o número no PABX enquanto o canal estiver conectado nela. Ausente: `false` |
 | `settingsVersion` | inteiro | último campo do JSON; contador crescente por canal. O gateway descarta (com ack) o comando de versão menor que a vigente e aplica versão igual ou maior. Ausente: `0` |
 
 O comando não carrega segredo e é **idempotente**: aplicar duas vezes dá o mesmo estado.

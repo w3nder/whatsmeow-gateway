@@ -10,7 +10,6 @@ import (
 var (
 	ErrChannelUnavailable = errors.New("sipbridge: no connected channel with the SIP trunk enabled for this number")
 	ErrNotOnWhatsApp      = errors.New("sipbridge: the target has no WhatsApp account")
-	ErrInvalidTarget      = errors.New("sipbridge: the target is not a phone number")
 )
 
 type cause struct {
@@ -25,7 +24,6 @@ var (
 	causeUnavailable  = cause{status: 480, reason: "Temporarily Unavailable", q850: 18}
 	causeNotFound     = cause{status: 404, reason: "Not Found", q850: 1}
 	causeGatewayDown  = cause{status: 503, reason: "Service Unavailable", q850: 38}
-	causeGatewayLate  = cause{status: 408, reason: "Request Timeout", q850: 102}
 	causeUnsupported  = cause{status: 488, reason: "Not Acceptable Here", q850: 65}
 	causeForbidden    = cause{status: 403, reason: "Forbidden", q850: 21}
 	causeNormalHangup = cause{status: 200, reason: "OK", q850: 16}
@@ -48,7 +46,7 @@ func causeForEnd(reason string) cause {
 
 func causeForDial(err error) cause {
 	switch {
-	case errors.Is(err, ErrNotOnWhatsApp), errors.Is(err, ErrInvalidTarget):
+	case errors.Is(err, ErrNotOnWhatsApp):
 		return causeNotFound
 	case errors.Is(err, ErrChannelUnavailable):
 		return causeGatewayDown
