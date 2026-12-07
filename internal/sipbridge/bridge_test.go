@@ -345,6 +345,7 @@ func startBridge(t *testing.T, pbx *fakePBX, calls Calls, channels Channels) *Br
 		RTPPortMin: 41000,
 		RTPPortMax: 41999,
 		TLS:        &tls.Config{RootCAs: pbx.roots},
+		Keepalive:  100 * time.Millisecond,
 	}
 	b, err := New(cfg, calls, channels, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -454,6 +455,24 @@ func TestBridgeRegistersEachLineWithItsDerivedSecret(t *testing.T) {
 		_, ok := pbx.binding(testChannel)
 		return !ok
 	})
+}
+
+func TestBridgeRegistersAgainWhenThePBXDropsTheConnection(t *testing.T) {
+	pbx, _ := registeredBridge(t, &fakeCalls{}, newFakeChannels())
+	first, ok := pbx.binding(testChannel)
+	if !ok {
+		t.Fatal("the PBX has no binding for the line")
+	}
+	time.Sleep(300 * time.Millisecond)
+	conn, err := pbx.ua.TransportLayer().GetConnection("tls", first.source)
+	if err != nil {
+		t.Fatalf("registration connection closed while idle: %v", err)
+	}
+	_ = conn.Close()
+	reg := wait(t, pbx.registers, "REGISTER after the connection dropped")
+	if reg.source == first.source {
+		t.Fatalf("registered again over the dropped connection %s", reg.source)
+	}
 }
 
 func TestBridgeRefusesAWrongSecret(t *testing.T) {

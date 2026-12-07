@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -30,7 +31,37 @@ type registration struct {
 	cseq   uint32
 	cancel context.CancelFunc
 	done   chan struct{}
+	kick   chan struct{}
 	live   atomic.Bool
+}
+
+var crlfPing = []byte("\r\n\r\n")
+
+func (b *Bridge) keepAlive() {
+	addr := b.flow.Load()
+	if addr == nil {
+		return
+	}
+	conn, err := b.ua.TransportLayer().GetConnection(transportTLS, *addr)
+	if err == nil {
+		w, ok := conn.(io.Writer)
+		if !ok {
+			return
+		}
+		if _, err = w.Write(crlfPing); err == nil {
+			return
+		}
+	}
+	b.flow.CompareAndSwap(addr, nil)
+	b.log.Info("sipbridge: PBX connection lost, registering again", "error", err)
+	b.regMu.Lock()
+	defer b.regMu.Unlock()
+	for _, r := range b.regs {
+		select {
+		case r.kick <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (b *Bridge) reconcile() {
@@ -54,6 +85,7 @@ func (b *Bridge) reconcile() {
 			tag:    sip.GenerateTagN(16),
 			cancel: cancel,
 			done:   make(chan struct{}),
+			kick:   make(chan struct{}, 1),
 		}
 		b.regs[number] = r
 		go b.keepRegistered(ctx, r)
@@ -113,6 +145,7 @@ func (b *Bridge) keepRegistered(ctx context.Context, r *registration) {
 			}
 			cancel()
 			return
+		case <-r.kick:
 		case <-time.After(wait):
 		}
 	}
@@ -157,6 +190,10 @@ func (b *Bridge) sendRegister(ctx context.Context, r *registration, expiry time.
 	}
 	if res.StatusCode != sip.StatusOK {
 		return 0, fmt.Errorf("sipbridge: register %s refused with %d %s", r.number, res.StatusCode, res.Reason)
+	}
+	if expiry > 0 {
+		source := res.Source()
+		b.flow.Store(&source)
 	}
 	return grantedExpiry(res, expiry), nil
 }

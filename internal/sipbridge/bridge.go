@@ -59,6 +59,7 @@ type Bridge struct {
 	dialogs *sipgo.DialogUA
 
 	route atomic.Pointer[pbxRoute]
+	flow  atomic.Pointer[string]
 
 	ctx    context.Context
 	stop   context.CancelFunc
@@ -128,6 +129,8 @@ func (b *Bridge) Run(ctx context.Context) error {
 	defer refresh.Stop()
 	reconcile := time.NewTicker(reconcileEvery)
 	defer reconcile.Stop()
+	keepalive := time.NewTicker(b.cfg.keepalive())
+	defer keepalive.Stop()
 	b.reconcile()
 	for {
 		select {
@@ -142,6 +145,8 @@ func (b *Bridge) Run(ctx context.Context) error {
 			b.reconcile()
 		case <-b.wakeup:
 			b.reconcile()
+		case <-keepalive.C:
+			b.keepAlive()
 		}
 	}
 }

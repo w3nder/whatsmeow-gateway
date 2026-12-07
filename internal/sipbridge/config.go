@@ -13,6 +13,7 @@ import (
 const (
 	secretKeyBytes        = 32
 	defaultRegisterExpiry = 300 * time.Second
+	defaultKeepalive      = 30 * time.Second
 )
 
 type Config struct {
@@ -22,6 +23,7 @@ type Config struct {
 	RTPPortMax     int
 	TLS            *tls.Config
 	RegisterExpiry time.Duration
+	Keepalive      time.Duration
 }
 
 func (c Config) validate() error {
@@ -50,6 +52,13 @@ func (c Config) pbxPort() int {
 	_, port, _ := net.SplitHostPort(c.PBX)
 	n, _ := strconv.Atoi(port)
 	return n
+}
+
+func (c Config) keepalive() time.Duration {
+	if c.Keepalive > 0 {
+		return c.Keepalive
+	}
+	return defaultKeepalive
 }
 
 func (c Config) registerExpiry() time.Duration {
