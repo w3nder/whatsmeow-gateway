@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"strconv"
@@ -9,6 +10,12 @@ import (
 
 	"github.com/w3nder/whatsmeow-gateway/internal/amqp"
 	"github.com/w3nder/whatsmeow-gateway/internal/ownership"
+	"github.com/w3nder/whatsmeow-gateway/internal/sipbridge"
+)
+
+const (
+	defaultSIPRTPPorts = "33000-33999"
+	liteSecretKeyBytes = 32
 )
 
 type Config struct {
@@ -34,6 +41,7 @@ type Config struct {
 	CallMediaAddr        string
 	CallMediaTokenSecret string
 	CallMediaOrigins     []string
+	SIP                  *sipbridge.Config
 }
 
 func Load() (Config, error) {
@@ -74,7 +82,35 @@ func Load() (Config, error) {
 	if c.CallMediaAddr != "" && c.CallMediaTokenSecret == "" {
 		return Config{}, fmt.Errorf("CALL_MEDIA_TOKEN_SECRET is required when CALL_MEDIA_ADDR is set")
 	}
+	sip, err := loadSIP()
+	if err != nil {
+		return Config{}, err
+	}
+	c.SIP = sip
 	return c, nil
+}
+
+func loadSIP() (*sipbridge.Config, error) {
+	pbx := os.Getenv("SIP_BRIDGE_PBX")
+	if pbx == "" {
+		return nil, nil
+	}
+	key, err := base64.StdEncoding.DecodeString(os.Getenv("LITE_SIP_SECRET_KEY"))
+	if err != nil || len(key) != liteSecretKeyBytes {
+		return nil, fmt.Errorf("LITE_SIP_SECRET_KEY must be base64 of %d bytes when SIP_BRIDGE_PBX is set", liteSecretKeyBytes)
+	}
+	cfg := sipbridge.Config{PBX: pbx, SecretKey: key}
+	if cfg.RTPPortMin, cfg.RTPPortMax, err = sipbridge.ParsePortRange(envOr("SIP_BRIDGE_RTP_PORTS", defaultSIPRTPPorts)); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func splitCSV(v string) []string {

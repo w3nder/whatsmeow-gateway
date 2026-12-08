@@ -99,3 +99,12 @@ func TestSettingsFromCarriesTheCommandVersion(t *testing.T) {
 		t.Fatalf("version = %d, want 7", got.Version)
 	}
 }
+
+func TestSettingsFromCarriesTheSIPTrunkFlag(t *testing.T) {
+	if got := settingsFrom(amqp.SettingsCommand{SIPTrunk: settingsBool(true)}); !got.SIPTrunk {
+		t.Fatalf("settingsFrom = %+v, want the SIP trunk on", got)
+	}
+	if got := settingsFrom(amqp.SettingsCommand{}); got.SIPTrunk {
+		t.Fatalf("an absent sipTrunk must leave the trunk off, got %+v", got)
+	}
+}

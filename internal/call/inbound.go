@@ -24,6 +24,7 @@ type InboundCallEvent struct {
 	ProviderMessageID string           `json:"providerMessageId"`
 	Timestamp         string           `json:"timestamp"`
 	Type              string           `json:"type"`
+	Handler           string           `json:"handler,omitempty"`
 	RichContent       *InboundCallRich `json:"richContent,omitempty"`
 	ProfilePicture    *avatar.Picture  `json:"profilePicture,omitempty"`
 }

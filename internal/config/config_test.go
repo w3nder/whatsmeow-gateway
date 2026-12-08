@@ -30,3 +30,36 @@ func TestGroupPrefetchDefaultsAndReadsTheEnvironment(t *testing.T) {
 		t.Fatal("a non numeric GROUP_PREFETCH must be refused")
 	}
 }
+
+func TestSIPBridgeIsOffWithoutAPBX(t *testing.T) {
+	requiredEnv(t)
+	c, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SIP != nil {
+		t.Fatalf("SIP = %+v, want nil", c.SIP)
+	}
+}
+
+func TestSIPBridgeReadsTheEnvironmentWithDefaults(t *testing.T) {
+	requiredEnv(t)
+	t.Setenv("SIP_BRIDGE_PBX", "sip.ligue.dev:5061")
+	t.Setenv("LITE_SIP_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	c, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SIP == nil || c.SIP.PBX != "sip.ligue.dev:5061" || len(c.SIP.SecretKey) != 32 || c.SIP.RTPPortMin != 33000 || c.SIP.RTPPortMax != 33999 {
+		t.Fatalf("SIP = %+v", c.SIP)
+	}
+}
+
+func TestSIPBridgeRequiresTheSecretKey(t *testing.T) {
+	requiredEnv(t)
+	t.Setenv("SIP_BRIDGE_PBX", "sip.ligue.dev:5061")
+	t.Setenv("LITE_SIP_SECRET_KEY", "curta")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("want an error with an invalid LITE_SIP_SECRET_KEY")
+	}
+}

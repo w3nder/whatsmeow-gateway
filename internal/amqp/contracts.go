@@ -120,6 +120,7 @@ type SettingsCommand struct {
 	ListenGroups      *bool   `json:"listenGroups"`
 	ReceiveCalls      *bool   `json:"receiveCalls"`
 	CallRejectMessage *string `json:"callRejectMessage"`
+	SIPTrunk          *bool   `json:"sipTrunk"`
 	SettingsVersion   int64   `json:"settingsVersion"`
 	Removed           bool    `json:"removed,omitempty"`
 }

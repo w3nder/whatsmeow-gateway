@@ -117,6 +117,8 @@ compartilhar prefetch travaria o envio de mensagens.
 ```
 
 `direction` é `inbound` ou `outbound`. `timestamp` é epoch em segundos, como string.
+`handler` só aparece quando a chamada é tratada pela ponte SIP, com valor `sip` (ver
+"Ponte SIP" abaixo); sem ele, a chamada é do operador.
 Campos ausentes são omitidos: dá para distinguir "sem gravação" de "gravação vazia".
 
 `phoneNumberId` **não é o número de telefone do dispositivo** — é o `channelId`.
@@ -244,6 +246,7 @@ tocou 40 s e conversou 10 s reporta 10. Uma chamada não atendida reporta 0.
 | `no_caller` | O canal não tem cliente de chamadas |
 | `media_fetch_failed` | `mediaUrl` não baixou, veio vazio ou não é H.264 válido |
 | `recording_upload_failed` | O upload da gravação falhou; sai mesmo assim, sem `recording` |
+| `sip_handled` | `answer` ou `reject` numa chamada com `handler: sip`; quem atende é o PABX |
 
 Um comando malformado nunca é reenfileirado: ele é reportado como `command.failed` e
 acked. Reenfileirar faria loop até o DLQ.
@@ -411,3 +414,58 @@ Regras:
   `auto_rejected`: a chamada segue o fluxo normal para o operador.
 - **Se o envio da mensagem falhar**, nada é publicado como mensagem de saída (não entra no
   histórico o que não foi enviado); a recusa já publicada continua valendo.
+
+## Ponte SIP
+
+Com `sipTrunk: true` no canal (ver `settings-contract.md`) e a instância configurada com
+`SIP_BRIDGE_PBX`, a chamada de voz não toca para o operador: o gateway a entrega ao PABX,
+com Opus a 20 ms.
+
+O gateway é só cliente. Cada instância abre uma conexão TLS com o PABX e registra
+(`REGISTER`) o número de cada canal conectado nela que tem o tronco ligado, como um softphone.
+O PABX liga para o contato registrado, pela mesma conexão. Com isso a instância não precisa
+de porta aberta, IP público nem cadastro no firewall do PABX. Quando o canal muda de
+instância, a nova se registra, e o PABX passa a ligar para ela.
+
+- **Senha.** A senha digest de cada número é derivada:
+  `base64url_sem_padding(HMAC-SHA256(LITE_SIP_SECRET_KEY, número))`. O número vai em
+  dígitos, sem `+`. O sender-go calcula a mesma senha e a cadastra no PABX. Nenhuma senha
+  passa pelo comando de settings.
+- **WhatsApp → PABX.** `INVITE sip:<número do canal>@<PABX>;transport=tls` com
+  `From: +<quem ligou>`, e digest em resposta ao `407`. O gateway atende o WhatsApp no `183`
+  com SDP ou no `200`. Fim de um lado derruba o outro (`CANCEL` antes do atendimento,
+  `BYE` depois).
+- **PABX → WhatsApp.** O PABX manda o `INVITE` pela conexão do registro: o user da R-URI é
+  o número do canal e o `To` traz o destino. O gateway aceita só requisição que chega por
+  TLS vinda do IP do PABX e de número registrado nesta instância. Responde `180` quando o
+  WhatsApp toca e `200` quando atende.
+- **Identificação.** O gateway manda o `callId` da chamada de WhatsApp no cabeçalho
+  `X-WA-Call-Id`: no INVITE, quando a chamada nasce no WhatsApp, e no `180`/`200`, quando
+  nasce no PABX. O PABX grava esse valor na variável `whatsapp.wacid` do CDR e dos eventos,
+  que é a mesma do WhatsApp oficial. O backend usa essa variável para ligar o atendimento do
+  PABX ao registro da chamada.
+- **Mídia.** O SDP do gateway anuncia o IP local. O PABX trava no endereço de onde o RTP
+  chega, e o gateway manda RTP sem parar, inclusive silêncio.
+
+Os eventos continuam saindo como numa chamada comum (`incoming` ou `ringing`, `accepted`,
+`ended`, `recording`), todos com `handler: "sip"`. O `hangup` do backend continua valendo;
+`answer` e `reject` falham com `sip_handled`.
+
+Fim da chamada no WhatsApp antes do atendimento vira resposta SIP com `Reason: Q.850`:
+
+| WhatsApp | SIP | Q.850 |
+|---|---|---|
+| recusou / ocupado | 486 | 17 |
+| não atendeu | 480 | 19 |
+| outro fim | 480 | 18 |
+| número sem WhatsApp | 404 | 1 |
+| canal desconectado ou sem tronco | 503 | 38 |
+| SDP sem Opus | 488 | 65 |
+
+### Configuração da instância
+
+| Variável | Padrão | Uso |
+|---|---|---|
+| `SIP_BRIDGE_PBX` | — | `host:porta` TLS do PABX, por exemplo `sip.ligue.dev:5061`; vazio desliga a ponte |
+| `LITE_SIP_SECRET_KEY` | — | base64 de 32 bytes, a mesma do sender-go e de todas as instâncias |
+| `SIP_BRIDGE_RTP_PORTS` | `33000-33999` | faixa RTP local |

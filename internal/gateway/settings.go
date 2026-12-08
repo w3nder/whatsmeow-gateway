@@ -19,6 +19,9 @@ func settingsFrom(cmd amqp.SettingsCommand) channelsettings.Settings {
 	if cmd.ReceiveCalls != nil {
 		settings.ReceiveCalls = *cmd.ReceiveCalls
 	}
+	if cmd.SIPTrunk != nil {
+		settings.SIPTrunk = *cmd.SIPTrunk
+	}
 	if cmd.CallRejectMessage != nil {
 		settings.CallRejectMessage = strings.TrimSpace(*cmd.CallRejectMessage)
 	}
@@ -57,12 +60,14 @@ func (g *gateway) SettingsHandler(ctx context.Context, cmd amqp.SettingsCommand)
 		return nil
 	}
 	g.settings.Set(cmd.ChannelID, next)
+	g.refreshSIP()
 
 	g.logger.Info("gateway: channel settings applied",
 		"channel_id", cmd.ChannelID,
 		"listen_groups", next.ListenGroups,
 		"receive_calls", next.ReceiveCalls,
-		"has_call_reject_message", next.CallRejectMessage != "")
+		"has_call_reject_message", next.CallRejectMessage != "",
+		"sip_trunk", next.SIPTrunk)
 	return nil
 }
 

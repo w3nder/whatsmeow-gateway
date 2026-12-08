@@ -36,6 +36,8 @@ func (p Phase) String() string {
 const (
 	DirectionInbound  = "inbound"
 	DirectionOutbound = "outbound"
+
+	HandlerSIP = "sip"
 )
 
 const (
@@ -66,6 +68,7 @@ const (
 	CodeNoCaller              = "no_caller"
 	CodeMediaFetch            = "media_fetch_failed"
 	CodeRecordingUploadFailed = "recording_upload_failed"
+	CodeSIPHandled            = "sip_handled"
 )
 
 type VideoState struct {
@@ -161,6 +164,7 @@ type Event struct {
 	SenderLid     string           `json:"senderLid,omitempty"`
 	SenderPn      string           `json:"senderPn,omitempty"`
 	Direction     string           `json:"direction"`
+	Handler       string           `json:"handler,omitempty"`
 	Type          string           `json:"type"`
 	Timestamp     string           `json:"timestamp"`
 	State         string           `json:"state,omitempty"`

@@ -150,6 +150,12 @@ func (m *Manager) dispatchLive(ctx context.Context, cmd amqp.GatewayCallCommand,
 	}
 	lc := tracked.Live
 
+	if tracked.Handler == HandlerSIP && (cmd.Action == "answer" || cmd.Action == "reject") {
+		m.failCommand(cmd, CodeSIPHandled,
+			fmt.Sprintf("call %q is handled by the SIP bridge", cmd.CallID))
+		return nil
+	}
+
 	var err error
 	switch cmd.Action {
 	case "answer":

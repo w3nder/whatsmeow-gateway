@@ -3,7 +3,9 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,9 +27,10 @@ var (
 )
 
 const (
-	callVideoStride   uint32 = 3000
-	callVideoClockHz         = 90_000
-	callAudioCapacity        = 8
+	callVideoStride    uint32 = 3000
+	callVideoClockHz          = 90_000
+	callAudioCapacity         = 8
+	audioFrameInterval        = 60 * time.Millisecond
 )
 
 var (
@@ -317,8 +320,10 @@ func (c *liveCallAdapter) attach(handle *voip.CallHandle) {
 	go func() {
 		select {
 		case <-handle.Ended():
+			logMediaStats(c.ID(), handle.MediaStats())
 			c.finish("")
 		case <-c.ctx.Done():
+			logMediaStats(c.ID(), handle.MediaStats())
 		}
 	}()
 	c.startVideoPump()
@@ -779,9 +784,35 @@ func (c *liveCallAdapter) Play(src io.ReadCloser) error {
 	c.mu.Unlock()
 	go func() {
 		defer src.Close()
-		_ = voip.StreamPCM16(c.ctx, src, c.audio)
+		ticker := time.NewTicker(audioFrameInterval)
+		defer ticker.Stop()
+		_ = voip.StreamPCM16(c.ctx, &pacedReader{r: src, tick: ticker.C, ctx: c.ctx}, c.audio)
 	}()
 	return nil
+}
+
+type pacedReader struct {
+	r    io.Reader
+	tick <-chan time.Time
+	ctx  context.Context
+	left int
+}
+
+func (p *pacedReader) Read(buf []byte) (int, error) {
+	if p.left <= 0 {
+		select {
+		case <-p.tick:
+		case <-p.ctx.Done():
+			return 0, p.ctx.Err()
+		}
+		p.left = voip.WAFrameSamples * 2
+	}
+	if len(buf) > p.left {
+		buf = buf[:p.left]
+	}
+	n, err := p.r.Read(buf)
+	p.left -= n
+	return n, err
 }
 
 func (c *liveCallAdapter) Receive(sink func(frame []float32)) {
@@ -953,4 +984,8 @@ func waitingRoomFrom(room *signaling.WaitingRoom, inWaitingRoom bool) call.Waiti
 		w.TransactionID = *room.TransactionID
 	}
 	return w
+}
+
+func logMediaStats(callID string, s engine.MediaStats) {
+	slog.Info("call: media stats", "call_id", callID, "stats", fmt.Sprintf("%+v", s))
 }
