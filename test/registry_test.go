@@ -188,7 +188,7 @@ func TestRegistryStoreSaveSettingsRoundTripsThroughGetAndForShards(t *testing.T)
 	if err := store.Save(ctx, "channel-1", "jid@s.whatsapp.net", "tenant-1"); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
-	want := channelsettings.Settings{ListenGroups: false, ReceiveCalls: false, CallRejectMessage: "Não atendemos ligações.", Version: 6}
+	want := channelsettings.Settings{ListenGroups: false, ReceiveCalls: false, RejectCalls: true, CallRejectMessage: "Não atendemos ligações.", Version: 6}
 	if _, err := store.SaveSettings(ctx, "channel-1", "tenant-1", want); err != nil {
 		t.Fatalf("SaveSettings failed: %v", err)
 	}

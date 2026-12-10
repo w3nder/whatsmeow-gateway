@@ -53,7 +53,7 @@ func newAutoReplyManager(t *testing.T, pub call.Publisher, settings call.Setting
 
 func messageSettings(channelID, message string) *channelsettings.Map {
 	settings := channelsettings.NewMap()
-	settings.Set(channelID, channelsettings.Settings{ListenGroups: true, ReceiveCalls: false, CallRejectMessage: message})
+	settings.Set(channelID, channelsettings.Settings{ListenGroups: true, ReceiveCalls: false, RejectCalls: true, CallRejectMessage: message})
 	return settings
 }
 

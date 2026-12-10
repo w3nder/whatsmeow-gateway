@@ -111,7 +111,7 @@ func TestChannelWithoutSIPTrunkKeepsRingingTheOperator(t *testing.T) {
 func TestReceiveCallsOffWinsOverTheSIPTrunk(t *testing.T) {
 	pub := &memPublisher{}
 	settings := channelsettings.NewMap()
-	settings.Set("chan-a", channelsettings.Settings{ListenGroups: true, ReceiveCalls: false, SIPTrunk: true})
+	settings.Set("chan-a", channelsettings.Settings{ListenGroups: true, ReceiveCalls: false, RejectCalls: true, SIPTrunk: true})
 	m := newAutoRejectManager(t, pub, settings, time.Now)
 	bridge := &fakeSIP{}
 	m.UseSIP(bridge)

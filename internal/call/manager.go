@@ -96,7 +96,7 @@ func (m *Manager) Attach(channelID string, caller Caller) {
 	}
 
 	caller.OnIncomingCall(func(lc LiveCall) {
-		if m.autoReject(channelID, lc) {
+		if m.declines(channelID, lc) {
 			return
 		}
 		if m.routesToSIP(channelID) {
