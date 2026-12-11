@@ -274,6 +274,7 @@ func buildMedia(ctx context.Context, up Uploader, fetch MediaFetcher, cmd amqp.G
 				FileSHA256:    resp.FileSHA256,
 				FileLength:    proto.Uint64(resp.FileLength),
 				Caption:       optionalString(cmd.Text),
+				GifPlayback:   proto.Bool(cmd.Media.GifPlayback),
 				ContextInfo:   ctxInfo,
 			},
 		}, nil

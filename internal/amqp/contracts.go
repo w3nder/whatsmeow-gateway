@@ -9,6 +9,7 @@ type MediaPayload struct {
 	Voice           bool   `json:"voice,omitempty"`
 	Waveform        string `json:"waveform,omitempty"`
 	DurationSeconds uint32 `json:"durationSeconds,omitempty"`
+	GifPlayback     bool   `json:"gifPlayback,omitempty"`
 }
 
 type LocationPayload struct {
@@ -119,6 +120,7 @@ type SettingsCommand struct {
 	ChannelID         string  `json:"channelId"`
 	ListenGroups      *bool   `json:"listenGroups"`
 	ReceiveCalls      *bool   `json:"receiveCalls"`
+	RejectCalls       *bool   `json:"rejectCalls"`
 	CallRejectMessage *string `json:"callRejectMessage"`
 	SIPTrunk          *bool   `json:"sipTrunk"`
 	SettingsVersion   int64   `json:"settingsVersion"`

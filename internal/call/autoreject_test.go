@@ -27,7 +27,7 @@ func newAutoRejectManager(t *testing.T, pub call.Publisher, settings call.Settin
 
 func rejectingSettings(channelID string) *channelsettings.Map {
 	settings := channelsettings.NewMap()
-	settings.Set(channelID, channelsettings.Settings{ListenGroups: true, ReceiveCalls: false})
+	settings.Set(channelID, channelsettings.Settings{ListenGroups: true, ReceiveCalls: false, RejectCalls: true})
 	return settings
 }
 
@@ -75,6 +75,37 @@ func TestAutoRejectNeverTracksNorOffersTheCallToTheOperator(t *testing.T) {
 	}
 	if _, ok := m.Get("chan-a", "C1"); ok {
 		t.Fatal("an auto rejected call must not be tracked")
+	}
+}
+
+func TestCallsOffWithoutAutoRejectLeaveTheCallToThePhone(t *testing.T) {
+	pub := &memPublisher{}
+	settings := channelsettings.NewMap()
+	settings.Set("chan-a", channelsettings.Settings{ListenGroups: true, SIPTrunk: true, CallRejectMessage: "Escreva aqui."})
+	m := newAutoRejectManager(t, pub, settings, time.Now)
+	bridge := &fakeSIP{}
+	m.UseSIP(bridge)
+	caller := &fakeCaller{}
+	m.Attach("chan-a", caller)
+	lc := &fakeCall{id: "C1", peer: "5511888887777@s.whatsapp.net"}
+
+	caller.fireIncoming(lc)
+
+	if got := lc.recordedActions(); len(got) != 0 {
+		t.Fatalf("actions = %v, the call must keep ringing on the phone", got)
+	}
+	if inbound, _, _ := bridge.snapshot(); len(inbound) != 0 {
+		t.Fatalf("bridge got %v, want nothing", inbound)
+	}
+	if incoming := pub.typed(call.EventIncoming); len(incoming) != 0 {
+		t.Fatalf("got %d incoming events, nothing may ring in the tool", len(incoming))
+	}
+	if _, ok := m.Get("chan-a", "C1"); ok {
+		t.Fatal("the call must not be tracked")
+	}
+	inbound := pub.inboundEvents()
+	if len(inbound) != 1 || inbound[0].RichContent.State != call.InboundStateNotHandled {
+		t.Fatalf("inbound = %+v, want one event in state not_handled", inbound)
 	}
 }
 

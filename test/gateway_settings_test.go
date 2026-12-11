@@ -161,11 +161,12 @@ func TestGatewayAppliesASettingsCommandAndPersistsItInTheRegistry(t *testing.T) 
 		ChannelID:         channelID,
 		ListenGroups:      settingsBool(false),
 		ReceiveCalls:      settingsBool(false),
+		RejectCalls:       settingsBool(true),
 		CallRejectMessage: settingsString("Não atendemos ligações, escreva aqui."),
 		SettingsVersion:   3,
 	})
 
-	want := channelsettings.Settings{ListenGroups: false, ReceiveCalls: false, CallRejectMessage: "Não atendemos ligações, escreva aqui.", Version: 3}
+	want := channelsettings.Settings{ListenGroups: false, ReceiveCalls: false, RejectCalls: true, CallRejectMessage: "Não atendemos ligações, escreva aqui.", Version: 3}
 	waitFor(t, 10*time.Second, "the settings command to reach the registry", func() bool {
 		got, found, err := h.registry.Get(context.Background(), channelID)
 		return err == nil && found && got.Settings == want
@@ -277,7 +278,7 @@ func TestGatewayRejectsTheCallAndAnswersWithTheStoredMessageWhenTheChannelDoesNo
 	fake.caller = caller
 	fake.sendResp = whatsmeow.SendResponse{ID: "3EB0AUTOREPLY", Timestamp: time.Unix(1754300000, 0)}
 	h := startSettingsGateway(t, channelID, "tenant-reject-calls-1", fake, channelsettings.Settings{
-		ListenGroups: true, ReceiveCalls: false, CallRejectMessage: text,
+		ListenGroups: true, ReceiveCalls: false, RejectCalls: true, CallRejectMessage: text,
 	})
 	waitFor(t, 10*time.Second, "the calling client to be attached", func() bool {
 		return caller.incomingHandler() != nil
@@ -324,7 +325,7 @@ func TestGatewayRejectsWithoutAMessageWhenNoneIsStored(t *testing.T) {
 	caller := &fakeCaller{}
 	fake := newFakeWAClient()
 	fake.caller = caller
-	h := startSettingsGateway(t, channelID, "tenant-reject-calls-2", fake, channelsettings.Settings{ListenGroups: true, ReceiveCalls: false})
+	h := startSettingsGateway(t, channelID, "tenant-reject-calls-2", fake, channelsettings.Settings{ListenGroups: true, ReceiveCalls: false, RejectCalls: true})
 	waitFor(t, 10*time.Second, "the calling client to be attached", func() bool {
 		return caller.incomingHandler() != nil
 	})

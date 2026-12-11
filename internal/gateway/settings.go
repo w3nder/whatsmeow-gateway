@@ -19,6 +19,9 @@ func settingsFrom(cmd amqp.SettingsCommand) channelsettings.Settings {
 	if cmd.ReceiveCalls != nil {
 		settings.ReceiveCalls = *cmd.ReceiveCalls
 	}
+	if cmd.RejectCalls != nil {
+		settings.RejectCalls = *cmd.RejectCalls
+	}
 	if cmd.SIPTrunk != nil {
 		settings.SIPTrunk = *cmd.SIPTrunk
 	}
@@ -66,6 +69,7 @@ func (g *gateway) SettingsHandler(ctx context.Context, cmd amqp.SettingsCommand)
 		"channel_id", cmd.ChannelID,
 		"listen_groups", next.ListenGroups,
 		"receive_calls", next.ReceiveCalls,
+		"reject_calls", next.RejectCalls,
 		"has_call_reject_message", next.CallRejectMessage != "",
 		"sip_trunk", next.SIPTrunk)
 	return nil

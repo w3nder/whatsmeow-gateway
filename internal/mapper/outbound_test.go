@@ -227,6 +227,23 @@ func TestBuildOutboundVideo(t *testing.T) {
 	}
 }
 
+func TestBuildOutboundVideoGifPlayback(t *testing.T) {
+	for _, gif := range []bool{true, false} {
+		cmd := amqp.GatewaySendCommand{
+			To:    "5511999999999@s.whatsapp.net",
+			Type:  "video",
+			Media: &amqp.MediaPayload{URL: "https://s3.example/gif.mp4", Mime: "video/mp4", GifPlayback: gif},
+		}
+		_, msg, _, err := mapper.BuildOutbound(context.Background(), stubUploader{resp: stubUploadResponse}, cmd, stubFetch([]byte("bytes"), nil))
+		if err != nil {
+			t.Fatalf("BuildOutbound: %v", err)
+		}
+		if got := msg.GetVideoMessage().GetGifPlayback(); got != gif {
+			t.Fatalf("expected GifPlayback=%v, got %v", gif, got)
+		}
+	}
+}
+
 func TestBuildOutboundAudio(t *testing.T) {
 	cmd := amqp.GatewaySendCommand{
 		To:   "5511999999999@s.whatsapp.net",

@@ -23,7 +23,8 @@ const addSettingsColumnsSQL = `ALTER TABLE gateway_channel_sessions
 	ADD COLUMN IF NOT EXISTS receive_calls boolean NOT NULL DEFAULT true,
 	ADD COLUMN IF NOT EXISTS call_reject_message text,
 	ADD COLUMN IF NOT EXISTS settings_version bigint NOT NULL DEFAULT 0,
-	ADD COLUMN IF NOT EXISTS sip_trunk boolean NOT NULL DEFAULT false`
+	ADD COLUMN IF NOT EXISTS sip_trunk boolean NOT NULL DEFAULT false,
+	ADD COLUMN IF NOT EXISTS reject_calls boolean NOT NULL DEFAULT false`
 
 const createHistoryImportsTableSQL = `CREATE TABLE IF NOT EXISTS gateway_history_imports (
 	channel_id text PRIMARY KEY,
@@ -38,7 +39,7 @@ const addHistoryImportColumnsSQL = `ALTER TABLE gateway_history_imports
 	ADD COLUMN IF NOT EXISTS finished_at timestamptz,
 	ADD COLUMN IF NOT EXISTS touched_at timestamptz NOT NULL DEFAULT now()`
 
-var sessionColumns = `channel_id, jid, tenant_id, listen_groups, receive_calls, call_reject_message, sip_trunk, settings_version,
+var sessionColumns = `channel_id, jid, tenant_id, listen_groups, receive_calls, reject_calls, call_reject_message, sip_trunk, settings_version,
 	EXISTS (SELECT 1 FROM gateway_history_imports h WHERE h.channel_id = gateway_channel_sessions.channel_id AND ` + liveHistoryImport + `)`
 
 type ChannelSession struct {
@@ -56,7 +57,7 @@ type rowScanner interface {
 func scanSession(row rowScanner) (ChannelSession, error) {
 	var cs ChannelSession
 	var message *string
-	if err := row.Scan(&cs.ChannelID, &cs.JID, &cs.TenantID, &cs.Settings.ListenGroups, &cs.Settings.ReceiveCalls, &message, &cs.Settings.SIPTrunk, &cs.Settings.Version, &cs.ImportingHistory); err != nil {
+	if err := row.Scan(&cs.ChannelID, &cs.JID, &cs.TenantID, &cs.Settings.ListenGroups, &cs.Settings.ReceiveCalls, &cs.Settings.RejectCalls, &message, &cs.Settings.SIPTrunk, &cs.Settings.Version, &cs.ImportingHistory); err != nil {
 		return ChannelSession{}, err
 	}
 	if message != nil {
@@ -126,7 +127,7 @@ const saveSettingsSQL = `WITH current AS (
 	SELECT settings_version FROM gateway_channel_sessions WHERE channel_id = $1 AND tenant_id = $2
 ), updated AS (
 	UPDATE gateway_channel_sessions
-	SET listen_groups = $3, receive_calls = $4, call_reject_message = $5, sip_trunk = $7, settings_version = $6
+	SET listen_groups = $3, receive_calls = $4, call_reject_message = $5, sip_trunk = $7, reject_calls = $8, settings_version = $6
 	WHERE channel_id = $1 AND tenant_id = $2 AND settings_version <= $6
 	RETURNING 1
 )
@@ -139,7 +140,7 @@ func (s *Store) SaveSettings(ctx context.Context, channelID, tenantID string, se
 	}
 	var existing, updated int
 	if err := s.pool.QueryRow(ctx, saveSettingsSQL,
-		channelID, tenantID, settings.ListenGroups, settings.ReceiveCalls, message, settings.Version, settings.SIPTrunk,
+		channelID, tenantID, settings.ListenGroups, settings.ReceiveCalls, message, settings.Version, settings.SIPTrunk, settings.RejectCalls,
 	).Scan(&existing, &updated); err != nil {
 		return SettingsNoSession, fmt.Errorf("registry: save settings %s: %w", channelID, err)
 	}
