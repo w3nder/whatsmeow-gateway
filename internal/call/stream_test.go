@@ -97,7 +97,8 @@ func TestOperatorAudioReachesTheCall(t *testing.T) {
 	defer detach()
 
 	want := []byte{0x00, 0x40, 0x00, 0xC0}
-	if err := stream.WriteAudio(want); err != nil {
+	// a reserva de 120 ms (3840 bytes) precisa estar cheia antes de sair áudio
+	if err := stream.WriteAudio(append(append([]byte(nil), want...), make([]byte, 3840-len(want))...)); err != nil {
 		t.Fatalf("WriteAudio: %v", err)
 	}
 

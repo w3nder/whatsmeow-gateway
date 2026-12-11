@@ -136,13 +136,18 @@ func TestOperatorAudioIsTransmittedThenGivesWayToSilence(t *testing.T) {
 	for i := 0; i < len(loud); i += 2 {
 		loud[i], loud[i+1] = 0x00, 0x40
 	}
-	if err := stream.WriteAudio(loud); err != nil {
-		t.Fatalf("WriteAudio: %v", err)
+	// 120 ms de reserva = 2 quadros de 60 ms antes de começar a sair.
+	for i := 0; i < 2; i++ {
+		if err := stream.WriteAudio(loud); err != nil {
+			t.Fatalf("WriteAudio: %v", err)
+		}
 	}
 
-	frame := readFrame(t, source)
-	if frame[0] < 0.49 || frame[0] > 0.51 {
-		t.Errorf("first sample = %v, want the operator's 0.5", frame[0])
+	for i := 0; i < 2; i++ {
+		frame := readFrame(t, source)
+		if frame[0] < 0.49 || frame[0] > 0.51 {
+			t.Errorf("frame %d first sample = %v, want the operator's 0.5", i, frame[0])
+		}
 	}
 
 	if next := readFrame(t, source); !isSilence(next) {
@@ -184,8 +189,10 @@ func TestAnnouncementTakesTheFloorAndGivesItBack(t *testing.T) {
 	for i := 0; i < len(loud); i += 2 {
 		loud[i], loud[i+1] = 0x00, 0x40
 	}
-	if err := stream.WriteAudio(loud); err != nil {
-		t.Fatalf("WriteAudio after the announcement: %v", err)
+	for i := 0; i < 2; i++ {
+		if err := stream.WriteAudio(loud); err != nil {
+			t.Fatalf("WriteAudio after the announcement: %v", err)
+		}
 	}
 	frame = readFrame(t, source)
 	if frame[0] < 0.49 || frame[0] > 0.51 {
@@ -237,9 +244,12 @@ func TestWhatTheSourceTransmitsLandsOnTheOperatorTrack(t *testing.T) {
 	for i := 0; i < len(loud); i += 2 {
 		loud[i], loud[i+1] = 0x00, 0x40
 	}
-	if err := stream.WriteAudio(loud); err != nil {
-		t.Fatalf("WriteAudio: %v", err)
+	for i := 0; i < 2; i++ {
+		if err := stream.WriteAudio(loud); err != nil {
+			t.Fatalf("WriteAudio: %v", err)
+		}
 	}
+	readFrame(t, source)
 	readFrame(t, source)
 
 	lc.fireEnd("hangup")
