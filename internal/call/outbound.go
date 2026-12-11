@@ -9,6 +9,11 @@ import (
 
 const operatorQueueFrames = 50
 
+// operatorReserveBytes é a reserva do sentido app→WhatsApp: com a fila vazia, só
+// volta a consumir depois de juntar 120 ms de PCM 16 kHz mono (medido em bytes
+// porque o app manda pedaços de tamanho livre). Nesse intervalo sai silêncio.
+const operatorReserveBytes = 3840
+
 type outboundAudio struct {
 	recorder *Recorder
 
@@ -19,6 +24,9 @@ type outboundAudio struct {
 
 	queue   [][]byte
 	pending []byte
+	// refilling: a fila esvaziou (ou a ligação começou); espera juntar a reserva.
+	refilling bool
+	queued    int // bytes em queue + pending
 
 	now   func() time.Time
 	stats OperatorAudioStats
@@ -27,7 +35,7 @@ type outboundAudio struct {
 }
 
 func newOutboundAudio(recorder *Recorder) *outboundAudio {
-	return &outboundAudio{recorder: recorder, now: time.Now}
+	return &outboundAudio{recorder: recorder, now: time.Now, refilling: true}
 }
 
 // OperatorAudioStats resume, por ligação, o áudio do atendente (app) para o
@@ -98,7 +106,10 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 	case announcing:
 		n = copy(p, o.announcement)
 		o.announcement = o.announcement[n:]
+	case o.refilling && o.queued < operatorReserveBytes:
+		// juntando a reserva: sai silêncio (contado como completação)
 	default:
+		o.refilling = false
 		for n < len(p) {
 			if len(o.pending) == 0 {
 				if len(o.queue) == 0 {
@@ -110,7 +121,11 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 			}
 			copied := copy(p[n:], o.pending)
 			o.pending = o.pending[copied:]
+			o.queued -= copied
 			n += copied
+		}
+		if n < len(p) || o.queued == 0 {
+			o.refilling = true
 		}
 	}
 
@@ -133,7 +148,7 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 func (o *outboundAudio) Close() error {
 	o.mu.Lock()
 	o.closed = true
-	o.announcement, o.queue, o.pending = nil, nil, nil
+	o.announcement, o.queue, o.pending, o.queued = nil, nil, nil, 0
 	o.mu.Unlock()
 	return nil
 }
@@ -163,17 +178,20 @@ func (o *outboundAudio) writeOperator(frame []byte) error {
 	}
 
 	if len(o.queue) >= operatorQueueFrames {
+		o.queued -= len(o.queue[0])
 		copy(o.queue, o.queue[1:])
 		o.queue = o.queue[:len(o.queue)-1]
 		o.stats.QueueDrops++
 	}
 	o.queue = append(o.queue, frame)
+	o.queued += len(frame)
 	return nil
 }
 
 func (o *outboundAudio) clearOperator() {
 	o.mu.Lock()
-	o.queue, o.pending = nil, nil
+	o.queue, o.pending, o.queued = nil, nil, 0
+	o.refilling = true
 	o.mu.Unlock()
 }
 
@@ -186,7 +204,8 @@ func (o *outboundAudio) playAnnouncement(pcm []byte) error {
 	}
 
 	o.announcement = pcm
-	o.queue, o.pending = nil, nil
+	o.queue, o.pending, o.queued = nil, nil, 0
+	o.refilling = true
 	return nil
 }
 

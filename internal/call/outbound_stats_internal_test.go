@@ -22,28 +22,31 @@ func readTick(t *testing.T, o *outboundAudio) {
 func TestStatsCountZeroFilledFramesWhenTheQueueRunsDry(t *testing.T) {
 	o := newOutboundAudio(nil)
 	_ = o.writeOperator(frameOf(1))
-	readTick(t, o) // consome o quadro do app
-	readTick(t, o) // fila vazia: completa com zeros
+	_ = o.writeOperator(frameOf(1)) // junta a reserva de 120 ms
+	readTick(t, o)                  // consome o 1º quadro do app
+	readTick(t, o)                  // consome o 2º
+	readTick(t, o)                  // fila vazia: completa com zeros
 	readTick(t, o)
 
 	s := o.Stats()
-	if s.Frames != 3 || s.ZeroFilled != 2 {
-		t.Fatalf("Frames=%d ZeroFilled=%d, want 3 and 2", s.Frames, s.ZeroFilled)
+	if s.Frames != 4 || s.ZeroFilled != 2 {
+		t.Fatalf("Frames=%d ZeroFilled=%d, want 4 and 2", s.Frames, s.ZeroFilled)
 	}
 	if s.WithinLimit() {
-		t.Fatal("2 de 3 quadros com zeros deveria estar fora do limite")
+		t.Fatal("2 de 4 quadros com zeros deveria estar fora do limite")
 	}
 }
 
 func TestStatsMutedFramesAreNotAFault(t *testing.T) {
 	o := newOutboundAudio(nil)
+	_ = o.writeOperator(frameOf(0)) // reserva inicial de 120 ms
 	for i := 0; i < 3; i++ {
 		_ = o.writeOperator(frameOf(0)) // app mudo manda zeros no ritmo
 		readTick(t, o)
 	}
 	s := o.Stats()
-	if s.MutedFrames != 3 || s.ZeroFilled != 0 {
-		t.Fatalf("MutedFrames=%d ZeroFilled=%d, want 3 and 0", s.MutedFrames, s.ZeroFilled)
+	if s.MutedFrames != 4 || s.ZeroFilled != 0 {
+		t.Fatalf("MutedFrames=%d ZeroFilled=%d, want 4 and 0", s.MutedFrames, s.ZeroFilled)
 	}
 	if !s.WithinLimit() {
 		t.Fatal("mudo não pode contar como corte")
@@ -104,5 +107,59 @@ func TestOperatorAudioStatsLogLine(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("log %q sem %q", out, want)
 		}
+	}
+}
+
+func readOne(t *testing.T, o *outboundAudio) byte {
+	t.Helper()
+	p := make([]byte, statsFrameBytes)
+	if _, err := o.Read(p); err != nil {
+		t.Fatal(err)
+	}
+	return p[0]
+}
+
+// C7 do card 6b1c0cc5: com a fila vazia, só volta a consumir com 120 ms (3840 bytes) juntos.
+func TestOperatorReserveWaitsFor120msAfterTheQueueRunsDry(t *testing.T) {
+	o := newOutboundAudio(nil)
+
+	_ = o.writeOperator(frameOf(1)) // 1920 B < 3840 B
+	if got := readOne(t, o); got != 0 {
+		t.Fatalf("saiu áudio com só 60 ms na reserva: %d", got)
+	}
+	if s := o.Stats(); s.ZeroFilled != 1 {
+		t.Fatalf("ZeroFilled=%d, want 1: o silêncio da reserva conta como completação", s.ZeroFilled)
+	}
+
+	_ = o.writeOperator(frameOf(2)) // agora 3840 B
+	if got := readOne(t, o); got != 1 {
+		t.Fatalf("reserva cheia: want o 1º quadro (1), got %d (o quadro guardado não pode se perder)", got)
+	}
+	if got := readOne(t, o); got != 2 {
+		t.Fatalf("want o 2º quadro (2), got %d", got)
+	}
+
+	// esvaziou: volta a segurar até juntar 120 ms de novo
+	_ = o.writeOperator(frameOf(3))
+	if got := readOne(t, o); got != 0 {
+		t.Fatalf("após esvaziar, saiu áudio com 60 ms: %d", got)
+	}
+	_ = o.writeOperator(frameOf(4))
+	if got := readOne(t, o); got != 3 {
+		t.Fatalf("want 3, got %d", got)
+	}
+}
+
+func TestOperatorReserveIsMeasuredInBytesNotChunks(t *testing.T) {
+	o := newOutboundAudio(nil)
+	for i := 0; i < 3; i++ { // 3 pedaços de 1000 B = 3000 B < 3840 B
+		_ = o.writeOperator(bytes.Repeat([]byte{7}, 1000))
+	}
+	if got := readOne(t, o); got != 0 {
+		t.Fatalf("3 pedaços pequenos (3000 B) não completam a reserva: %d", got)
+	}
+	_ = o.writeOperator(bytes.Repeat([]byte{7}, 1000)) // 4000 B
+	if got := readOne(t, o); got != 7 {
+		t.Fatalf("com 4000 B a reserva está cheia: got %d", got)
 	}
 }
