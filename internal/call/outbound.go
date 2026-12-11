@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 )
 
 const operatorQueueFrames = 50
@@ -18,10 +19,65 @@ type outboundAudio struct {
 
 	queue   [][]byte
 	pending []byte
+
+	now   func() time.Time
+	stats OperatorAudioStats
+	// lastWrite é o instante do último quadro recebido do app (zero = nenhum ainda).
+	lastWrite time.Time
 }
 
 func newOutboundAudio(recorder *Recorder) *outboundAudio {
-	return &outboundAudio{recorder: recorder}
+	return &outboundAudio{recorder: recorder, now: time.Now}
+}
+
+// OperatorAudioStats resume, por ligação, o áudio do atendente (app) para o
+// WhatsApp e do WhatsApp para o app. Só conta; não muda o som.
+type OperatorAudioStats struct {
+	// Frames: quadros pedidos pelo codificador (ritmo de 60 ms), fora do anúncio.
+	Frames int
+	// ZeroFilled: quadros completados com zeros porque o app não mandou áudio a tempo (falta).
+	ZeroFilled int
+	// MutedFrames: quadros recebidos do app só com zeros (mudo/espera por escolha); fora do limite.
+	MutedFrames int
+	// QueueDrops: pedaços do app descartados porque a fila encheu.
+	QueueDrops int
+	// AnnouncementDrops: pedaços do app descartados enquanto o anúncio toca (esperado; fora do limite).
+	AnnouncementDrops int
+	// ChannelDrops: quadros WhatsApp→app descartados porque o canal do app encheu.
+	ChannelDrops int
+	// MaxGapMs: maior intervalo entre pedaços recebidos do app.
+	MaxGapMs int64
+}
+
+// Limite aceitável PROVISÓRIO por ligação (card 6b1c0cc5, revisar com ligações reais):
+// zeros completados ≤ 2% dos quadros e nenhum descarte de fila.
+const maxZeroFilledPercent = 2
+
+// WithinLimit diz se a ligação ficou dentro do limite provisório.
+func (s OperatorAudioStats) WithinLimit() bool {
+	return s.QueueDrops == 0 && s.ZeroFilled*100 <= s.Frames*maxZeroFilledPercent
+}
+
+// Stats devolve uma cópia dos contadores.
+func (o *outboundAudio) Stats() OperatorAudioStats {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.stats
+}
+
+func (o *outboundAudio) countChannelDrop() {
+	o.mu.Lock()
+	o.stats.ChannelDrops++
+	o.mu.Unlock()
+}
+
+func allZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *outboundAudio) Read(p []byte) (int, error) {
@@ -37,8 +93,9 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 	}
 
 	n := 0
+	announcing := len(o.announcement) > 0
 	switch {
-	case len(o.announcement) > 0:
+	case announcing:
 		n = copy(p, o.announcement)
 		o.announcement = o.announcement[n:]
 	default:
@@ -57,6 +114,12 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 		}
 	}
 
+	if !announcing {
+		o.stats.Frames++
+		if n < len(p) {
+			o.stats.ZeroFilled++
+		}
+	}
 	clear(p[n:])
 	recorder := o.recorder
 	o.mu.Unlock()
@@ -82,13 +145,27 @@ func (o *outboundAudio) writeOperator(frame []byte) error {
 	if o.closed {
 		return fmt.Errorf("call: queue operator audio: %w", io.ErrClosedPipe)
 	}
+
+	at := o.now()
+	if !o.lastWrite.IsZero() {
+		if gap := at.Sub(o.lastWrite).Milliseconds(); gap > o.stats.MaxGapMs {
+			o.stats.MaxGapMs = gap
+		}
+	}
+	o.lastWrite = at
+	if allZero(frame) {
+		o.stats.MutedFrames++
+	}
+
 	if len(o.announcement) > 0 {
+		o.stats.AnnouncementDrops++
 		return nil
 	}
 
 	if len(o.queue) >= operatorQueueFrames {
 		copy(o.queue, o.queue[1:])
 		o.queue = o.queue[:len(o.queue)-1]
+		o.stats.QueueDrops++
 	}
 	o.queue = append(o.queue, frame)
 	return nil

@@ -357,6 +357,7 @@ func (m *Manager) finish(ctx context.Context, t *Tracked, reason string) {
 			s.close()
 		}
 		_ = t.outbound.Close()
+		logOperatorAudioStats(m.log, t.CallID, t.outbound.Stats())
 
 		evt := m.event(t, EventEnded)
 		evt.Reason = reason
@@ -474,4 +475,18 @@ func (m *Manager) publish(evt Event) {
 	}
 	m.log.Log(context.Background(), level, "call: event published",
 		"channel_id", evt.ChannelID, "call_id", evt.CallID, "type", evt.Type)
+}
+
+func logOperatorAudioStats(log *slog.Logger, callID string, s OperatorAudioStats) {
+	log.Info("call: operator audio stats",
+		"call_id", callID,
+		"frames", s.Frames,
+		"zero_filled", s.ZeroFilled,
+		"muted_frames", s.MutedFrames,
+		"queue_drops", s.QueueDrops,
+		"announcement_drops", s.AnnouncementDrops,
+		"channel_drops", s.ChannelDrops,
+		"max_gap_ms", s.MaxGapMs,
+		"within_limit", s.WithinLimit(),
+	)
 }
