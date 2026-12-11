@@ -163,3 +163,49 @@ func TestOperatorReserveIsMeasuredInBytesNotChunks(t *testing.T) {
 		t.Fatalf("com 4000 B a reserva está cheia: got %d", got)
 	}
 }
+
+func TestOperatorReserveReleasesWhenSmallChunksFillTheQueue(t *testing.T) {
+	o := newOutboundAudio(nil)
+	for i := 0; i < operatorQueueFrames; i++ {
+		_ = o.writeOperator(bytes.Repeat([]byte{7}, 40)) // 50 x 40 = 2000 B < reserva
+	}
+	buf := make([]byte, 40)
+	if _, err := o.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	if buf[0] != 7 {
+		t.Fatal("fila cheia de pedaços pequenos deve tocar, não ficar presa na reserva")
+	}
+}
+
+func TestOperatorReserveReleasesStrandedAudioWhenTheAppGoesQuiet(t *testing.T) {
+	clock := time.Unix(1000, 0)
+	o := newOutboundAudio(nil)
+	o.now = func() time.Time { return clock }
+	_ = o.writeOperator(bytes.Repeat([]byte{9}, 1920)) // 60 ms, abaixo da reserva
+	buf := make([]byte, 1920)
+	_, _ = o.Read(buf)
+	if buf[0] != 0 {
+		t.Fatal("dentro dos 120 ms ainda deve segurar a reserva")
+	}
+	clock = clock.Add(operatorIdleAfter)
+	_, _ = o.Read(buf)
+	if buf[0] != 9 {
+		t.Fatal("app parado: o áudio que sobrou deve tocar, não ficar para a próxima fala")
+	}
+}
+
+func TestStatsIgnoreTicksWhileTheAppIsNotSending(t *testing.T) {
+	o := newOutboundAudio(nil)
+	readTick(t, o)
+	readTick(t, o)
+	if s := o.Stats(); s.Frames != 0 || s.ZeroFilled != 0 {
+		t.Fatalf("sem app enviando: Frames=%d ZeroFilled=%d, want 0", s.Frames, s.ZeroFilled)
+	}
+	_ = o.writeOperator(frameOf(1))
+	o.clearOperator()
+	readTick(t, o)
+	if s := o.Stats(); s.Frames != 0 {
+		t.Fatalf("após desanexar não conta: Frames=%d", s.Frames)
+	}
+}

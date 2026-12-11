@@ -14,6 +14,11 @@ const operatorQueueFrames = 50
 // porque o app manda pedaços de tamanho livre). Nesse intervalo sai silêncio.
 const operatorReserveBytes = 3840
 
+// operatorIdleAfter: sem pedaço novo do app por esse tempo, o app está parado
+// (sem stream, mudo sem enviar): os quadros não contam como falta e a reserva
+// que sobrou é liberada em vez de ficar presa.
+const operatorIdleAfter = 120 * time.Millisecond
+
 type outboundAudio struct {
 	recorder *Recorder
 
@@ -79,6 +84,16 @@ func (o *outboundAudio) countChannelDrop() {
 	o.mu.Unlock()
 }
 
+// appActive: o app mandou áudio há pouco; fora disso não há o que medir.
+func (o *outboundAudio) appActive() bool {
+	return !o.lastWrite.IsZero() && o.now().Sub(o.lastWrite) <= operatorIdleAfter*8
+}
+
+// reserveStale: o app parou de mandar; o que ficou na fila toca agora, não depois.
+func (o *outboundAudio) reserveStale() bool {
+	return o.queued > 0 && !o.lastWrite.IsZero() && o.now().Sub(o.lastWrite) >= operatorIdleAfter
+}
+
 func allZero(b []byte) bool {
 	for _, v := range b {
 		if v != 0 {
@@ -106,7 +121,7 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 	case announcing:
 		n = copy(p, o.announcement)
 		o.announcement = o.announcement[n:]
-	case o.refilling && o.queued < operatorReserveBytes:
+	case o.refilling && o.queued < operatorReserveBytes && len(o.queue) < operatorQueueFrames && !o.reserveStale():
 		// juntando a reserva: sai silêncio (contado como completação)
 	default:
 		o.refilling = false
@@ -129,7 +144,7 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 		}
 	}
 
-	if !announcing {
+	if !announcing && o.appActive() {
 		o.stats.Frames++
 		if n < len(p) {
 			o.stats.ZeroFilled++
@@ -192,6 +207,7 @@ func (o *outboundAudio) clearOperator() {
 	o.mu.Lock()
 	o.queue, o.pending, o.queued = nil, nil, 0
 	o.refilling = true
+	o.lastWrite = time.Time{}
 	o.mu.Unlock()
 }
 
@@ -206,6 +222,7 @@ func (o *outboundAudio) playAnnouncement(pcm []byte) error {
 	o.announcement = pcm
 	o.queue, o.pending, o.queued = nil, nil, 0
 	o.refilling = true
+	o.lastWrite = time.Time{}
 	return nil
 }
 
