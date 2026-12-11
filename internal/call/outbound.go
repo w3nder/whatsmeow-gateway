@@ -19,6 +19,10 @@ const operatorReserveBytes = 3840
 // que sobrou é liberada em vez de ficar presa.
 const operatorIdleAfter = 120 * time.Millisecond
 
+// operatorActiveWindow: quanto tempo depois do último pedaço do app ainda se mede falta.
+// Depois disso o app parou de falar (pausa, mudo, soltou o botão) e não há falta a contar.
+const operatorActiveWindow = 4 * operatorIdleAfter
+
 type outboundAudio struct {
 	recorder *Recorder
 
@@ -86,7 +90,7 @@ func (o *outboundAudio) countChannelDrop() {
 
 // appActive: o app mandou áudio há pouco; fora disso não há o que medir.
 func (o *outboundAudio) appActive() bool {
-	return !o.lastWrite.IsZero() && o.now().Sub(o.lastWrite) <= operatorIdleAfter*8
+	return !o.lastWrite.IsZero() && o.now().Sub(o.lastWrite) <= operatorActiveWindow
 }
 
 // reserveStale: o app parou de mandar; o que ficou na fila toca agora, não depois.
@@ -117,12 +121,14 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 
 	n := 0
 	announcing := len(o.announcement) > 0
+	waitingReserve := false
 	switch {
 	case announcing:
 		n = copy(p, o.announcement)
 		o.announcement = o.announcement[n:]
 	case o.refilling && o.queued < operatorReserveBytes && len(o.queue) < operatorQueueFrames && !o.reserveStale():
-		// juntando a reserva: sai silêncio (contado como completação)
+		// juntando a reserva: sai silêncio de propósito; não é falta e não entra na conta
+		waitingReserve = true
 	default:
 		o.refilling = false
 		for n < len(p) {
@@ -144,7 +150,7 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 		}
 	}
 
-	if !announcing && o.appActive() {
+	if !announcing && !waitingReserve && o.appActive() {
 		o.stats.Frames++
 		if n < len(p) {
 			o.stats.ZeroFilled++

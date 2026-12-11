@@ -25,15 +25,15 @@ func TestStatsCountZeroFilledFramesWhenTheQueueRunsDry(t *testing.T) {
 	_ = o.writeOperator(frameOf(1)) // junta a reserva de 120 ms
 	readTick(t, o)                  // consome o 1º quadro do app
 	readTick(t, o)                  // consome o 2º
-	readTick(t, o)                  // fila vazia: completa com zeros
-	readTick(t, o)
+	readTick(t, o)                  // fila vazia: completa com zeros (falta)
+	readTick(t, o)                  // espera a reserva de novo: silêncio de propósito, não conta
 
 	s := o.Stats()
-	if s.Frames != 4 || s.ZeroFilled != 2 {
-		t.Fatalf("Frames=%d ZeroFilled=%d, want 4 and 2", s.Frames, s.ZeroFilled)
+	if s.Frames != 3 || s.ZeroFilled != 1 {
+		t.Fatalf("Frames=%d ZeroFilled=%d, want 3 and 1", s.Frames, s.ZeroFilled)
 	}
 	if s.WithinLimit() {
-		t.Fatal("2 de 4 quadros com zeros deveria estar fora do limite")
+		t.Fatal("1 de 3 quadros com zeros deveria estar fora do limite")
 	}
 }
 
@@ -127,8 +127,8 @@ func TestOperatorReserveWaitsFor120msAfterTheQueueRunsDry(t *testing.T) {
 	if got := readOne(t, o); got != 0 {
 		t.Fatalf("saiu áudio com só 60 ms na reserva: %d", got)
 	}
-	if s := o.Stats(); s.ZeroFilled != 1 {
-		t.Fatalf("ZeroFilled=%d, want 1: o silêncio da reserva conta como completação", s.ZeroFilled)
+	if s := o.Stats(); s.ZeroFilled != 0 || s.Frames != 0 {
+		t.Fatalf("Frames=%d ZeroFilled=%d, want 0 e 0: esperar a reserva não é falta", s.Frames, s.ZeroFilled)
 	}
 
 	_ = o.writeOperator(frameOf(2)) // agora 3840 B
@@ -224,5 +224,23 @@ func TestOperatorReserveIsNotRearmedWhenTheQueueDrainsExactly(t *testing.T) {
 	_, _ = o.Read(buf)
 	if buf[0] != 5 {
 		t.Fatal("fila zerada sem falta não deve armar a reserva de novo")
+	}
+}
+
+// Achado do code-review: depois que o app para de falar, a cauda de ociosidade não vira falta.
+func TestStatsIdleTailAfterTheAppStopsIsNotAFault(t *testing.T) {
+	o := newOutboundAudio(nil)
+	now := time.Unix(1000, 0)
+	o.now = func() time.Time { return now }
+	_ = o.writeOperator(frameOf(1))
+	_ = o.writeOperator(frameOf(1))
+	readTick(t, o)
+	readTick(t, o)
+	for i := 0; i < 16; i++ { // app parou: 960 ms de quadros pedidos sem nada na fila
+		now = now.Add(60 * time.Millisecond)
+		readTick(t, o)
+	}
+	if s := o.Stats(); s.ZeroFilled > 4 {
+		t.Fatalf("ZeroFilled=%d: a pausa do app foi contada como falta", s.ZeroFilled)
 	}
 }
