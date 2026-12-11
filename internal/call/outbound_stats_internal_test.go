@@ -139,7 +139,10 @@ func TestOperatorReserveWaitsFor120msAfterTheQueueRunsDry(t *testing.T) {
 		t.Fatalf("want o 2º quadro (2), got %d", got)
 	}
 
-	// esvaziou: volta a segurar até juntar 120 ms de novo
+	// falta de verdade (fila vazia no tique): volta a segurar até juntar 120 ms
+	if got := readOne(t, o); got != 0 {
+		t.Fatalf("fila vazia deveria sair silêncio, got %d", got)
+	}
 	_ = o.writeOperator(frameOf(3))
 	if got := readOne(t, o); got != 0 {
 		t.Fatalf("após esvaziar, saiu áudio com 60 ms: %d", got)
@@ -207,5 +210,19 @@ func TestStatsIgnoreTicksWhileTheAppIsNotSending(t *testing.T) {
 	readTick(t, o)
 	if s := o.Stats(); s.Frames != 0 {
 		t.Fatalf("após desanexar não conta: Frames=%d", s.Frames)
+	}
+}
+
+func TestOperatorReserveIsNotRearmedWhenTheQueueDrainsExactly(t *testing.T) {
+	o := newOutboundAudio(nil)
+	_ = o.writeOperator(frameOf(1))
+	_ = o.writeOperator(frameOf(1)) // reserva de 120 ms
+	readTick(t, o)
+	readTick(t, o) // esvazia a fila na medida certa
+	_ = o.writeOperator(frameOf(5))
+	buf := make([]byte, statsFrameBytes)
+	_, _ = o.Read(buf)
+	if buf[0] != 5 {
+		t.Fatal("fila zerada sem falta não deve armar a reserva de novo")
 	}
 }

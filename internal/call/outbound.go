@@ -139,7 +139,7 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 			o.queued -= copied
 			n += copied
 		}
-		if n < len(p) || o.queued == 0 {
+		if n < len(p) {
 			o.refilling = true
 		}
 	}
