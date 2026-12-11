@@ -9,6 +9,7 @@ type MediaPayload struct {
 	Voice           bool   `json:"voice,omitempty"`
 	Waveform        string `json:"waveform,omitempty"`
 	DurationSeconds uint32 `json:"durationSeconds,omitempty"`
+	GifPlayback     bool   `json:"gifPlayback,omitempty"`
 }
 
 type LocationPayload struct {
