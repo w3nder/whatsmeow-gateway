@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"sync"
+
+	"github.com/w3nder/whatsmeow-gateway/internal/audiolevel"
 )
 
 const operatorQueueFrames = 50
@@ -18,6 +20,7 @@ type outboundAudio struct {
 
 	queue   [][]byte
 	pending []byte
+	meter   *audiolevel.Meter
 }
 
 func newOutboundAudio(recorder *Recorder) *outboundAudio {
@@ -58,11 +61,16 @@ func (o *outboundAudio) Read(p []byte) (int, error) {
 	}
 
 	clear(p[n:])
-	recorder := o.recorder
+	recorder, meter := o.recorder, o.meter
 	o.mu.Unlock()
 
-	if recorder != nil && n > 0 {
-		recorder.WriteOperatorAudio(p)
+	if n > 0 {
+		if meter != nil {
+			meter.Add(pcm16ToFloat(p[:n]))
+		}
+		if recorder != nil {
+			recorder.WriteOperatorAudio(p)
+		}
 	}
 	return len(p), nil
 }
@@ -114,3 +122,12 @@ func (o *outboundAudio) playAnnouncement(pcm []byte) error {
 }
 
 var _ io.ReadCloser = (*outboundAudio)(nil)
+
+// pcm16ToFloat converte PCM 16-bit little-endian em float32 [-1, 1] (só para medir).
+func pcm16ToFloat(b []byte) []float32 {
+	out := make([]float32, len(b)/2)
+	for i := range out {
+		out[i] = float32(int16(uint16(b[2*i])|uint16(b[2*i+1])<<8)) / 32768
+	}
+	return out
+}

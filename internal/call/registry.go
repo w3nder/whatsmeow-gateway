@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/w3nder/whatsmeow-gateway/internal/audiolevel"
 	"github.com/w3nder/whatsmeow-gateway/internal/avatar"
 )
 
@@ -24,6 +25,12 @@ type Tracked struct {
 	earlyEnd *string
 
 	outbound *outboundAudio
+
+	// Nível de áudio (internal/audiolevel): leveler é nil com autogain desligado.
+	leveler *audiolevel.Leveler
+	peerIn  audiolevel.Meter // voz do cliente como chega
+	peerOut audiolevel.Meter // voz do cliente depois do nivelador
+	opLevel audiolevel.Meter // voz do operador (só medida)
 
 	streamMu sync.Mutex
 	Stream   *Stream
