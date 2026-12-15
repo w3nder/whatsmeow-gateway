@@ -175,12 +175,12 @@ func (m *Manager) track(channelID string, lc LiveCall, direction string, record 
 		StartedAt: m.opts.Now(),
 	}
 
+	t.outbound.meter = &t.opLevel // antes do Play: a leitura roda em outra goroutine
 	if err := lc.Play(t.outbound); err != nil {
 		m.log.Error("call: subscribe outbound audio",
 			"channel_id", channelID, "call_id", t.CallID, "error", err)
 	}
 
-	t.outbound.meter = &t.opLevel
 	if !m.opts.DisableAutoGain {
 		t.leveler = audiolevel.NewLeveler(SampleRate)
 	}

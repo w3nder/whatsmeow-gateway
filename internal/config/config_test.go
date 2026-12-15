@@ -70,7 +70,7 @@ func TestConfigAutoGain(t *testing.T) {
 		name  string
 		value *string
 		want  bool
-	}{{"ausente", nil, true}, {"0", ptr("0"), false}, {"1", ptr("1"), true}}
+	}{{"ausente", nil, true}, {"0", ptr("0"), false}, {"1", ptr("1"), true}, {"false", ptr("false"), false}, {"off", ptr("OFF"), false}}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if c.value != nil {

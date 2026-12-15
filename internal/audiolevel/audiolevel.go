@@ -26,7 +26,14 @@ const (
 	// SpeechMinDBFS: abaixo disso nunca é fala.
 	SpeechMinDBFS = -65.0
 
-	floorRiseDBPerSec = 3.0 // o piso de ruído sobe no máximo assim
+	floorRiseDBPerSec       = 3.0 // o piso sobe assim em quadros sem fala
+	floorRiseSpeechDBPerSec = 0.5 // e assim durante a fala (não engole a frase)
+	// minFloorDBFS: quadros abaixo disso (silêncio digital, mudo) não
+	// informam o piso; senão o ruído que chega depois seria tomado por fala.
+	minFloorDBFS = -75.0
+
+	gainUpDBPerSec   = 12.0 // o ganho aplicado sobe devagar (sem bombeamento)
+	gainDownDBPerSec = 48.0 // e desce rápido (ruído não passa)
 	// Ceiling é a amplitude máxima depois do limitador.
 	Ceiling = 0.98
 
@@ -107,6 +114,7 @@ type Leveler struct {
 	envPow     float64       // potência de fala suavizada (só quadros com fala)
 	floorDB    float64       // piso de ruído acompanhado
 	haveFloor  bool
+	appliedDB  float64 // ganho efetivamente aplicado (suavizado)
 }
 
 // NewLeveler cria um nivelador para a taxa de amostragem dada.
@@ -134,14 +142,24 @@ func (l *Leveler) Process(frame []float32) []float32 {
 	dt := float64(len(frame)) / float64(l.sampleRate)
 
 	switch {
+	case rms < minFloorDBFS:
+		// silêncio digital ou mudo: não mexe no piso
 	case !l.haveFloor:
 		l.floorDB, l.haveFloor = rms, true
 	case rms < l.floorDB:
 		l.floorDB = rms
+	case rms >= l.floorDB+SpeechAboveFloorDB:
+		// fala: o piso quase não sobe, para não zerar o ganho no meio da frase
+		l.floorDB = math.Min(rms, l.floorDB+floorRiseSpeechDBPerSec*dt)
 	default:
 		l.floorDB = math.Min(rms, l.floorDB+floorRiseDBPerSec*dt)
 	}
 
+	if !l.haveFloor {
+		// ainda sem piso (só silêncio até aqui): nada a nivelar
+		copy(out, frame)
+		return out
+	}
 	speech := rms >= l.floorDB+SpeechAboveFloorDB && rms > SpeechMinDBFS
 	bg := l.floorDB
 	if !speech && rms > bg {
@@ -178,7 +196,14 @@ func (l *Leveler) Process(frame []float32) []float32 {
 		l.gainPub.Store(math.Float64bits(l.gainDB))
 	}
 
-	gain := math.Min(l.gainDB, cap)
+	target := math.Min(l.gainDB, cap)
+	switch {
+	case target > l.appliedDB:
+		l.appliedDB = math.Min(target, l.appliedDB+gainUpDBPerSec*dt)
+	default:
+		l.appliedDB = math.Max(target, l.appliedDB-gainDownDBPerSec*dt)
+	}
+	gain := l.appliedDB
 	if gain < 0.01 {
 		copy(out, frame) // sem ganho: passa o quadro como veio (cópia)
 		return out

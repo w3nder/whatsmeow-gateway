@@ -98,9 +98,6 @@ func TestLevelerNoClipping(t *testing.T) {
 	// fala baixa leva o ganho ao máximo; depois um pico alto súbito.
 	run(l, -40, 6)
 	loud := speech(rate, -9, 0)
-	for i := range loud {
-		loud[i] *= 1.0 // fala forte na entrada (dentro de 0 dBFS)
-	}
 	for i := 0; i+frame <= len(loud); i += frame {
 		for _, s := range l.Process(loud[i : i+frame]) {
 			if math.Abs(float64(s)) > audiolevel.Ceiling+1e-6 {
@@ -211,5 +208,59 @@ func TestLevelerDoesNotMutateInput(t *testing.T) {
 		if src[i] != want[i] {
 			t.Fatalf("quadro de entrada alterado em %d", i)
 		}
+	}
+}
+
+// C3.d: começa em silêncio digital e depois entra ruído a -55 dBFS.
+func TestLevelerNoiseAfterDigitalSilence(t *testing.T) {
+	l := audiolevel.NewLeveler(rate)
+	for i := 0; i < rate/frame; i++ { // 1 s de zeros
+		l.Process(make([]float32, frame))
+	}
+	rng := rand.New(rand.NewSource(3))
+	var out audiolevel.Meter
+	for i := 0; i < 5*rate/frame; i++ {
+		f := make([]float32, frame)
+		for j := range f {
+			f[j] = float32(rng.NormFloat64() * math.Pow(10, -55.0/20))
+		}
+		o := l.Process(f)
+		if i >= 2*rate/frame {
+			out.Add(o)
+		}
+	}
+	if got := out.RMSDBFS(); got > -44 {
+		t.Fatalf("ruído a -55 depois de silêncio saiu a %.1f dBFS, quer <= -45", got)
+	}
+}
+
+// Fala contínua, sem pausas, não pode perder o ganho no meio da frase.
+func TestLevelerContinuousSpeechKeepsGain(t *testing.T) {
+	l := audiolevel.NewLeveler(rate)
+	rng := rand.New(rand.NewSource(5))
+	for i := 0; i < rate/frame; i++ { // 1 s de ambiente a -70 dBFS antes da fala
+		f := make([]float32, frame)
+		for j := range f {
+			f[j] = float32(rng.NormFloat64() * 0.000316)
+		}
+		l.Process(f)
+	}
+	total := 12 * rate
+	src := speech(total, -40, 0)
+	// sem pausa: refaz o trecho de pausa com a própria fala
+	for i := range src {
+		if (i)%rate >= rate*8/10 {
+			src[i] = src[i-rate*8/10]
+		}
+	}
+	var tail audiolevel.Meter
+	for i := 0; i+frame <= total; i += frame {
+		o := l.Process(src[i : i+frame])
+		if i >= total-3*rate {
+			tail.Add(o)
+		}
+	}
+	if got := tail.RMSDBFS(); got < -22 {
+		t.Fatalf("fala contínua saiu a %.1f dBFS no fim, quer perto de -18", got)
 	}
 }
