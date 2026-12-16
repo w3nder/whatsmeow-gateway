@@ -588,6 +588,7 @@ func TestGatewayDeletesSessionFromRegistryOnLoggedOut(t *testing.T) {
 
 	fake.emit(&events.Disconnected{})
 	fake.emit(&events.LoggedOut{})
+	fake.emit(&events.StreamError{Code: "401"})
 	select {
 	case d := <-deliveries:
 		t.Fatalf("expected no further channel.status after the logout, got %s", d.Body)
