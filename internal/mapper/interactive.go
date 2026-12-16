@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"time"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -42,6 +44,10 @@ func BuildButtons(p InteractivePayload, ctxInfo *waE2E.ContextInfo) (*waE2E.Mess
 		return nil, nil, fmt.Errorf("%w: buttons cannot exceed %d, got %d", ErrInteractiveInvalid, maxButtons, len(p.Buttons))
 	}
 
+	if !hasURLButton(p.Buttons) {
+		return buildReplyButtons(p, ctxInfo)
+	}
+
 	nfButtons := make([]*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton, 0, len(p.Buttons))
 	for _, button := range p.Buttons {
 		name, paramsJSON, err := buildNativeFlowButtonParams(button)
@@ -63,6 +69,7 @@ func BuildButtons(p InteractivePayload, ctxInfo *waE2E.ContextInfo) (*waE2E.Mess
 			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
 				Buttons:           nfButtons,
 				MessageParamsJSON: proto.String(""),
+				MessageVersion:    proto.Int32(1),
 			},
 		},
 	}
@@ -74,22 +81,73 @@ func BuildButtons(p InteractivePayload, ctxInfo *waE2E.ContextInfo) (*waE2E.Mess
 
 	message := &waE2E.Message{InteractiveMessage: interactiveMessage}
 
-	nodes := []waBinary.Node{
-		{
-			Tag: "biz",
-			Content: []waBinary.Node{
-				{
-					Tag:   "interactive",
-					Attrs: waBinary.Attrs{"type": "native_flow", "v": "1"},
-					Content: []waBinary.Node{
-						{Tag: "native_flow", Attrs: waBinary.Attrs{"v": "9", "name": "mixed"}},
-					},
-				},
-			},
-		},
-	}
+	nodes := []waBinary.Node{{Tag: "biz", Content: []waBinary.Node{mixedNativeFlowNode()}}}
 
 	return message, nodes, nil
+}
+
+// buildReplyButtons usa ButtonsMessage, o formato que os apps de celular exibem
+// quando o <biz> é de empresa hospedada (Baileys #3102).
+func buildReplyButtons(p InteractivePayload, ctxInfo *waE2E.ContextInfo) (*waE2E.Message, []waBinary.Node, error) {
+	buttons := make([]*waE2E.ButtonsMessage_Button, 0, len(p.Buttons))
+	for _, button := range p.Buttons {
+		buttonID := button.ID
+		if buttonID == "" {
+			buttonID = button.Text
+		}
+		buttons = append(buttons, &waE2E.ButtonsMessage_Button{
+			ButtonID:   proto.String(buttonID),
+			ButtonText: &waE2E.ButtonsMessage_Button_ButtonText{DisplayText: proto.String(truncateRunes(button.Text, maxButtonTitleLen))},
+			Type:       waE2E.ButtonsMessage_Button_RESPONSE.Enum(),
+		})
+	}
+
+	buttonsMessage := &waE2E.ButtonsMessage{
+		ContentText: proto.String(truncateRunes(p.Body, maxBodyLen)),
+		ContextInfo: ctxInfo,
+		Buttons:     buttons,
+		HeaderType:  waE2E.ButtonsMessage_EMPTY.Enum(),
+	}
+	if p.Footer != "" {
+		buttonsMessage.FooterText = proto.String(truncateRunes(p.Footer, maxFooterLen))
+	}
+
+	return &waE2E.Message{ButtonsMessage: buttonsMessage}, hostedBizNodes(mixedNativeFlowNode()), nil
+}
+
+func hasURLButton(buttons []InteractiveButton) bool {
+	for _, button := range buttons {
+		if button.URL != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func mixedNativeFlowNode() waBinary.Node {
+	return waBinary.Node{
+		Tag:     "interactive",
+		Attrs:   waBinary.Attrs{"type": "native_flow", "v": "1"},
+		Content: []waBinary.Node{{Tag: "native_flow", Attrs: waBinary.Attrs{"v": "9", "name": "mixed"}}},
+	}
+}
+
+// hostedBizNodes marca o envio como de empresa hospedada na Meta, a única forma em
+// que os apps de celular exibem lista e botões de resposta. O destinatário vê o aviso
+// "esta empresa usa um serviço seguro da Meta" na conversa.
+func hostedBizNodes(child waBinary.Node) []waBinary.Node {
+	return []waBinary.Node{{
+		Tag: "biz",
+		Attrs: waBinary.Attrs{
+			"actual_actors":   "2",
+			"host_storage":    "2",
+			"privacy_mode_ts": strconv.FormatInt(time.Now().Unix(), 10),
+		},
+		Content: []waBinary.Node{
+			child,
+			{Tag: "quality_control", Attrs: waBinary.Attrs{"source_type": "third_party"}},
+		},
+	}}
 }
 
 func BuildList(p InteractivePayload, ctxInfo *waE2E.ContextInfo) (*waE2E.Message, []waBinary.Node, error) {
@@ -103,22 +161,11 @@ func BuildList(p InteractivePayload, ctxInfo *waE2E.ContextInfo) (*waE2E.Message
 		return nil, nil, fmt.Errorf("%w: list message requires at least one section", ErrInteractiveInvalid)
 	}
 
-	type listRow struct {
-		Header      string `json:"header"`
-		Title       string `json:"title"`
-		Description string `json:"description"`
-		ID          string `json:"id"`
-	}
-	type listSection struct {
-		Title string    `json:"title"`
-		Rows  []listRow `json:"rows"`
-	}
-
-	sections := make([]listSection, 0, len(p.Sections))
+	sections := make([]*waE2E.ListMessage_Section, 0, len(p.Sections))
 	totalRows := 0
 	seenIDs := map[string]bool{}
 	for _, section := range p.Sections {
-		rows := make([]listRow, 0, len(section.Rows))
+		rows := make([]*waE2E.ListMessage_Row, 0, len(section.Rows))
 		for _, row := range section.Rows {
 			totalRows++
 			if totalRows > maxListRows {
@@ -133,71 +180,42 @@ func BuildList(p InteractivePayload, ctxInfo *waE2E.ContextInfo) (*waE2E.Message
 				return nil, nil, fmt.Errorf("%w: list row ids must be unique, %q repeats", ErrInteractiveInvalid, rowID)
 			}
 			seenIDs[rowID] = true
-			rows = append(rows, listRow{
-				Title:       truncateRunes(row.Title, maxListTitleLen),
-				Description: truncateRunes(row.Description, maxListDescLen),
-				ID:          rowID,
-			})
+			waRow := &waE2E.ListMessage_Row{
+				RowID: proto.String(rowID),
+				Title: proto.String(truncateRunes(row.Title, maxListTitleLen)),
+			}
+			if row.Description != "" {
+				waRow.Description = proto.String(truncateRunes(row.Description, maxListDescLen))
+			}
+			rows = append(rows, waRow)
 		}
 		if len(rows) == 0 {
 			continue
 		}
-		sections = append(sections, listSection{Title: truncateRunes(section.Title, maxListTitleLen), Rows: rows})
+		waSection := &waE2E.ListMessage_Section{Rows: rows}
+		if section.Title != "" {
+			waSection.Title = proto.String(truncateRunes(section.Title, maxListTitleLen))
+		}
+		sections = append(sections, waSection)
 	}
 
 	if len(sections) == 0 {
 		return nil, nil, fmt.Errorf("%w: list message requires at least one row", ErrInteractiveInvalid)
 	}
 
-	// A lista viaja como InteractiveMessage/native_flow "single_select" (mesmo
-	// envelope dos botões, que o WhatsApp aceita). O formato antigo
-	// (ListMessage dentro de DocumentWithCaptionMessage + biz/list product_list)
-	// era recusado pelo servidor com o erro 479.
-	paramsJSON, err := json.Marshal(struct {
-		Title    string        `json:"title"`
-		Sections []listSection `json:"sections"`
-	}{truncateRunes(p.ButtonText, maxButtonTitleLen), sections})
-	if err != nil {
-		return nil, nil, fmt.Errorf("mapper: encode list params: %w", err)
-	}
-
-	interactiveMessage := &waE2E.InteractiveMessage{
-		Body: &waE2E.InteractiveMessage_Body{
-			Text: proto.String(truncateRunes(p.Body, maxBodyLen)),
-		},
+	listMessage := &waE2E.ListMessage{
+		Description: proto.String(truncateRunes(p.Body, maxBodyLen)),
+		ButtonText:  proto.String(truncateRunes(p.ButtonText, maxButtonTitleLen)),
+		ListType:    waE2E.ListMessage_SINGLE_SELECT.Enum(),
+		Sections:    sections,
 		ContextInfo: ctxInfo,
-		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
-			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
-				Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{{
-					Name:             proto.String("single_select"),
-					ButtonParamsJSON: proto.String(string(paramsJSON)),
-				}},
-				MessageParamsJSON: proto.String(""),
-			},
-		},
 	}
 	if p.Footer != "" {
-		interactiveMessage.Footer = &waE2E.InteractiveMessage_Footer{
-			Text: proto.String(truncateRunes(p.Footer, maxFooterLen)),
-		}
+		listMessage.FooterText = proto.String(truncateRunes(p.Footer, maxFooterLen))
 	}
 
-	nodes := []waBinary.Node{
-		{
-			Tag: "biz",
-			Content: []waBinary.Node{
-				{
-					Tag:   "interactive",
-					Attrs: waBinary.Attrs{"type": "native_flow", "v": "1"},
-					Content: []waBinary.Node{
-						{Tag: "native_flow", Attrs: waBinary.Attrs{"v": "2", "name": "single_select"}},
-					},
-				},
-			},
-		},
-	}
-
-	return &waE2E.Message{InteractiveMessage: interactiveMessage}, nodes, nil
+	nodes := hostedBizNodes(waBinary.Node{Tag: "list", Attrs: waBinary.Attrs{"type": "product_list", "v": "2"}})
+	return &waE2E.Message{ListMessage: listMessage}, nodes, nil
 }
 
 func buildNativeFlowButtonParams(button InteractiveButton) (string, []byte, error) {

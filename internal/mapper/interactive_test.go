@@ -1,12 +1,14 @@
 package mapper
 
 import (
-	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 
 	"github.com/w3nder/whatsmeow-gateway/internal/amqp"
 )
@@ -102,15 +104,9 @@ func TestBuildButtonsFallsBackToTheDisplayTextWhenAButtonHasNoID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	buttons := msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()
-	if len(buttons) != 2 {
-		t.Fatalf("expected 2 buttons, got %d", len(buttons))
-	}
-	if !strings.Contains(buttons[0].GetButtonParamsJSON(), `"id":"Sim"`) {
-		t.Fatalf("button 0 params = %q", buttons[0].GetButtonParamsJSON())
-	}
-	if !strings.Contains(buttons[1].GetButtonParamsJSON(), `"id":"Não"`) {
-		t.Fatalf("button 1 params = %q", buttons[1].GetButtonParamsJSON())
+	buttons := msg.GetButtonsMessage().GetButtons()
+	if len(buttons) != 2 || buttons[0].GetButtonID() != "Sim" || buttons[1].GetButtonID() != "Não" {
+		t.Fatalf("buttons = %+v", buttons)
 	}
 }
 
@@ -128,55 +124,74 @@ func TestBuildListKeepsSectionsAndRowsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if msg.GetDocumentWithCaptionMessage() != nil || msg.GetListMessage() != nil {
-		t.Fatal("o formato antigo (ListMessage em DocumentWithCaptionMessage) é recusado pelo WhatsApp com o erro 479")
+	list := msg.GetListMessage()
+	if list == nil {
+		t.Fatalf("a lista deve ir como ListMessage sem wrapper, got %+v", msg)
 	}
-	im := msg.GetInteractiveMessage()
-	if im == nil || im.GetBody().GetText() != "Escolha um horário" || im.GetFooter().GetText() != "Atendimento" {
-		t.Fatalf("interactive = %+v", im)
+	if list.GetDescription() != "Escolha um horário" || list.GetFooterText() != "Atendimento" || list.GetButtonText() != "Ver horários" {
+		t.Fatalf("list = %+v", list)
 	}
-	buttons := im.GetNativeFlowMessage().GetButtons()
-	if len(buttons) != 1 || buttons[0].GetName() != "single_select" {
-		t.Fatalf("buttons = %+v", buttons)
+	if list.GetListType() != waE2E.ListMessage_SINGLE_SELECT {
+		t.Fatalf("listType = %v", list.GetListType())
 	}
-	var params struct {
-		Title    string `json:"title"`
-		Sections []struct {
-			Title string `json:"title"`
-			Rows  []struct {
-				Title       string `json:"title"`
-				Description string `json:"description"`
-				ID          string `json:"id"`
-			} `json:"rows"`
-		} `json:"sections"`
+	sections := list.GetSections()
+	if len(sections) != 2 || sections[0].GetTitle() != "Manhã" || sections[1].GetTitle() != "Tarde" {
+		t.Fatalf("sections = %+v", sections)
 	}
-	if err := json.Unmarshal([]byte(buttons[0].GetButtonParamsJSON()), &params); err != nil {
-		t.Fatal(err)
-	}
-	if params.Title != "Ver horários" {
-		t.Fatalf("title = %q", params.Title)
-	}
-	if len(params.Sections) != 2 || params.Sections[0].Title != "Manhã" || params.Sections[1].Title != "Tarde" {
-		t.Fatalf("sections = %+v", params.Sections)
-	}
-	rows := params.Sections[0].Rows
-	if len(rows) != 2 || rows[0].Title != "09:00" || rows[0].ID != "m1" || rows[1].Description != "última vaga" {
+	rows := sections[0].GetRows()
+	if len(rows) != 2 || rows[0].GetTitle() != "09:00" || rows[0].GetRowID() != "m1" || rows[0].Description != nil || rows[1].GetDescription() != "última vaga" {
 		t.Fatalf("rows = %+v", rows)
 	}
 
-	if len(nodes) == 0 || nodes[0].Tag != "biz" {
-		t.Fatalf("expected the biz node, got %+v", nodes)
+	listNode := hostedBizChild(t, nodes)
+	if listNode.Tag != "list" || listNode.Attrs["type"] != "product_list" || listNode.Attrs["v"] != "2" {
+		t.Fatalf("list node = %+v", listNode)
 	}
-	bizContent, ok := nodes[0].Content.([]waBinary.Node)
-	if !ok || len(bizContent) != 1 || bizContent[0].Tag != "interactive" {
+}
+
+func hostedBizChild(t *testing.T, nodes []waBinary.Node) waBinary.Node {
+	t.Helper()
+	if len(nodes) != 1 || nodes[0].Tag != "biz" {
+		t.Fatalf("expected a single biz node, got %+v", nodes)
+	}
+	attrs := nodes[0].Attrs
+	if attrs["actual_actors"] != "2" || attrs["host_storage"] != "2" {
+		t.Fatalf("biz attrs = %+v", attrs)
+	}
+	ts, _ := attrs["privacy_mode_ts"].(string)
+	if sec, err := strconv.ParseInt(ts, 10, 64); err != nil || time.Since(time.Unix(sec, 0)).Abs() > time.Minute {
+		t.Fatalf("privacy_mode_ts = %v", attrs["privacy_mode_ts"])
+	}
+	content, _ := nodes[0].Content.([]waBinary.Node)
+	if len(content) != 2 || content[1].Tag != "quality_control" || content[1].Attrs["source_type"] != "third_party" {
 		t.Fatalf("biz content = %+v", nodes[0].Content)
 	}
-	if bizContent[0].Attrs["type"] != "native_flow" {
-		t.Fatalf("interactive attrs = %+v", bizContent[0].Attrs)
+	return content[0]
+}
+
+func TestBuildButtonsSendsReplyOnlyButtonsAsButtonsMessage(t *testing.T) {
+	msg, nodes, err := BuildButtons(InteractivePayload{
+		Body:    "Confirma?",
+		Footer:  "Atendimento",
+		Buttons: []InteractiveButton{{ID: "s", Text: "Sim"}, {Text: "Não"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	nf, ok := bizContent[0].Content.([]waBinary.Node)
-	if !ok || len(nf) != 1 || nf[0].Tag != "native_flow" || nf[0].Attrs["name"] != "single_select" {
-		t.Fatalf("native_flow node = %+v", bizContent[0].Content)
+
+	bm := msg.GetButtonsMessage()
+	if bm.GetContentText() != "Confirma?" || bm.GetFooterText() != "Atendimento" || bm.GetHeaderType() != waE2E.ButtonsMessage_EMPTY {
+		t.Fatalf("buttons message = %+v", msg)
+	}
+	buttons := bm.GetButtons()
+	if len(buttons) != 2 || buttons[0].GetButtonID() != "s" || buttons[0].GetButtonText().GetDisplayText() != "Sim" || buttons[0].GetType() != waE2E.ButtonsMessage_Button_RESPONSE {
+		t.Fatalf("buttons = %+v", buttons)
+	}
+
+	interactive := hostedBizChild(t, nodes)
+	flow, _ := interactive.Content.([]waBinary.Node)
+	if interactive.Tag != "interactive" || len(flow) != 1 || flow[0].Attrs["v"] != "9" || flow[0].Attrs["name"] != "mixed" {
+		t.Fatalf("interactive node = %+v", interactive)
 	}
 }
 
@@ -193,8 +208,8 @@ func TestBuildListWithFourToTenOptionsKeepsUniqueIDs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%d opções: %v", n, err)
 		}
-		if got := strings.Count(msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()[0].GetButtonParamsJSON(), `"id":`); got != n {
-			t.Fatalf("%d opções: %d ids no payload", n, got)
+		if got := len(msg.GetListMessage().GetSections()[0].GetRows()); got != n {
+			t.Fatalf("%d opções: %d linhas na lista", n, got)
 		}
 	}
 }

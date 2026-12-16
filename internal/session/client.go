@@ -2,7 +2,9 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -14,6 +16,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/w3nder/whatsmeow-gateway/internal/call"
 	"github.com/w3nder/whatsmeow-gateway/internal/deviceprops"
@@ -146,7 +149,39 @@ func (w *waClient) DisplayName() string {
 }
 
 func (w *waClient) SendMessage(ctx context.Context, to types.JID, msg *waE2E.Message, id types.MessageID, nodes []waBinary.Node) (whatsmeow.SendResponse, error) {
+	if hasBizNode(nodes) {
+		var err error
+		if msg, err = withoutAutomaticBiz(msg); err != nil {
+			return whatsmeow.SendResponse{}, err
+		}
+	}
 	return w.client.SendMessage(ctx, to, msg, sendExtra(id, nodes))
+}
+
+func hasBizNode(nodes []waBinary.Node) bool {
+	return slices.ContainsFunc(nodes, func(n waBinary.Node) bool { return n.Tag == "biz" })
+}
+
+// withoutAutomaticBiz impede um segundo <biz> na stanza. O whatsmeow acrescenta o dele
+// (<list type="single_select"> ou <buttons>) sempre que enxerga ListMessage/ButtonsMessage,
+// mesmo dentro de wrappers e mesmo com o nosso em AdditionalNodes, e não há opção para
+// desligar. Aqui o conteúdo vai como campo protobuf desconhecido: os bytes enviados são
+// equivalentes, mas o whatsmeow não reconhece o tipo.
+//
+// Efeito colateral: a lista sai com type="text" e sem mediatype="list" no <enc>.
+func withoutAutomaticBiz(msg *waE2E.Message) (*waE2E.Message, error) {
+	if msg.GetListMessage() == nil && msg.GetButtonsMessage() == nil {
+		return msg, nil
+	}
+	raw, err := proto.Marshal(&waE2E.Message{ListMessage: msg.ListMessage, ButtonsMessage: msg.ButtonsMessage})
+	if err != nil {
+		return nil, fmt.Errorf("session: encode interactive message: %w", err)
+	}
+	opaque := proto.Clone(msg).(*waE2E.Message)
+	opaque.ListMessage = nil
+	opaque.ButtonsMessage = nil
+	opaque.ProtoReflect().SetUnknown(append(opaque.ProtoReflect().GetUnknown(), raw...))
+	return opaque, nil
 }
 
 func sendExtra(id types.MessageID, nodes []waBinary.Node) whatsmeow.SendRequestExtra {
