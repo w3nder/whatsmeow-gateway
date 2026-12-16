@@ -706,8 +706,8 @@ func TestBuildOutboundRoutesButtonsAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if listMsg.GetDocumentWithCaptionMessage().GetMessage().GetListMessage() == nil {
-		t.Fatal("expected a list message")
+	if listMsg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()[0].GetName() != "single_select" {
+		t.Fatal("expected a single_select interactive message")
 	}
 	if len(listNodes) == 0 {
 		t.Fatal("list must carry its binary nodes")
@@ -746,9 +746,9 @@ func TestBuildOutboundListReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := msg.GetDocumentWithCaptionMessage().GetMessage().GetListMessage()
-	if list == nil {
-		t.Fatalf("expected a list message, got %+v", msg)
+	list := msg.GetInteractiveMessage()
+	if list.GetNativeFlowMessage() == nil {
+		t.Fatalf("expected a single_select interactive message, got %+v", msg)
 	}
 	if list.GetContextInfo().GetStanzaID() != "wamid.quoted-list" {
 		t.Fatalf("expected ContextInfo.StanzaID=wamid.quoted-list, got %q", list.GetContextInfo().GetStanzaID())

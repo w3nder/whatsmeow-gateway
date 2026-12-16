@@ -1371,6 +1371,36 @@ func TestBuildInboundInteractiveResponse(t *testing.T) {
 	}
 }
 
+func TestBuildInboundSingleSelectResponse(t *testing.T) {
+	evt := &events.Message{
+		Info: baseInfo("wamid.interactive-list-1", "5511999999999"),
+		Message: &waE2E.Message{
+			InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
+				InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
+					NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
+						Name:       proto.String("single_select"),
+						ParamsJSON: proto.String(`{"id":"row-2","title":"B"}`),
+					},
+				},
+			},
+		},
+	}
+
+	out, err := mapper.BuildInbound(context.Background(), testDeps(fakeDownloader{}, nil, &fakeMediaStore{}), evt)
+	if err != nil {
+		t.Fatalf("BuildInbound: %v", err)
+	}
+	if out.Type != "text" {
+		t.Fatalf("expected Type=text, got %q", out.Type)
+	}
+	if out.Text == nil || out.Text.Body != `{"id":"row-2","title":"B"}` {
+		t.Fatalf("expected Text.Body='{\"id\":\"row-2\",\"title\":\"B\"}', got %+v", out.Text)
+	}
+	if out.InteractiveReplyID != "row-2" {
+		t.Fatalf("expected InteractiveReplyID='row-2', got %q", out.InteractiveReplyID)
+	}
+}
+
 func TestBuildInboundInteractiveResponseWithoutAnIDLeavesTheReplyIDEmpty(t *testing.T) {
 	evt := &events.Message{
 		Info: baseInfo("wamid.interactive-2", "5511999999999"),

@@ -1,11 +1,12 @@
 package mapper
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
-	"go.mau.fi/whatsmeow/proto/waE2E"
 
 	"github.com/w3nder/whatsmeow-gateway/internal/amqp"
 )
@@ -127,23 +128,39 @@ func TestBuildListKeepsSectionsAndRowsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	list := msg.GetDocumentWithCaptionMessage().GetMessage().GetListMessage()
-	if list == nil {
-		t.Fatal("a list must travel inside DocumentWithCaptionMessage, or whatsapp will not render it")
+	if msg.GetDocumentWithCaptionMessage() != nil || msg.GetListMessage() != nil {
+		t.Fatal("o formato antigo (ListMessage em DocumentWithCaptionMessage) é recusado pelo WhatsApp com o erro 479")
 	}
-	if list.GetButtonText() != "Ver horários" {
-		t.Fatalf("buttonText = %q", list.GetButtonText())
+	im := msg.GetInteractiveMessage()
+	if im == nil || im.GetBody().GetText() != "Escolha um horário" || im.GetFooter().GetText() != "Atendimento" {
+		t.Fatalf("interactive = %+v", im)
 	}
-	if list.GetListType() != waE2E.ListMessage_SINGLE_SELECT {
-		t.Fatalf("listType = %v", list.GetListType())
+	buttons := im.GetNativeFlowMessage().GetButtons()
+	if len(buttons) != 1 || buttons[0].GetName() != "single_select" {
+		t.Fatalf("buttons = %+v", buttons)
 	}
-
-	sections := list.GetSections()
-	if len(sections) != 2 || sections[0].GetTitle() != "Manhã" || sections[1].GetTitle() != "Tarde" {
-		t.Fatalf("sections = %+v", sections)
+	var params struct {
+		Title    string `json:"title"`
+		Sections []struct {
+			Title string `json:"title"`
+			Rows  []struct {
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				ID          string `json:"id"`
+			} `json:"rows"`
+		} `json:"sections"`
 	}
-	rows := sections[0].GetRows()
-	if len(rows) != 2 || rows[0].GetTitle() != "09:00" || rows[1].GetDescription() != "última vaga" {
+	if err := json.Unmarshal([]byte(buttons[0].GetButtonParamsJSON()), &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.Title != "Ver horários" {
+		t.Fatalf("title = %q", params.Title)
+	}
+	if len(params.Sections) != 2 || params.Sections[0].Title != "Manhã" || params.Sections[1].Title != "Tarde" {
+		t.Fatalf("sections = %+v", params.Sections)
+	}
+	rows := params.Sections[0].Rows
+	if len(rows) != 2 || rows[0].Title != "09:00" || rows[0].ID != "m1" || rows[1].Description != "última vaga" {
 		t.Fatalf("rows = %+v", rows)
 	}
 
@@ -151,15 +168,43 @@ func TestBuildListKeepsSectionsAndRowsInOrder(t *testing.T) {
 		t.Fatalf("expected the biz node, got %+v", nodes)
 	}
 	bizContent, ok := nodes[0].Content.([]waBinary.Node)
-	if !ok || len(bizContent) != 1 {
+	if !ok || len(bizContent) != 1 || bizContent[0].Tag != "interactive" {
 		t.Fatalf("biz content = %+v", nodes[0].Content)
 	}
-	listNode := bizContent[0]
-	if listNode.Tag != "list" {
-		t.Fatalf("expected the list node, got %q", listNode.Tag)
+	if bizContent[0].Attrs["type"] != "native_flow" {
+		t.Fatalf("interactive attrs = %+v", bizContent[0].Attrs)
 	}
-	if listNode.Attrs["type"] != "product_list" || listNode.Attrs["v"] != "2" {
-		t.Fatalf("list attrs = %+v", listNode.Attrs)
+	nf, ok := bizContent[0].Content.([]waBinary.Node)
+	if !ok || len(nf) != 1 || nf[0].Tag != "native_flow" || nf[0].Attrs["name"] != "single_select" {
+		t.Fatalf("native_flow node = %+v", bizContent[0].Content)
+	}
+}
+
+func TestBuildListWithFourToTenOptionsKeepsUniqueIDs(t *testing.T) {
+	for _, n := range []int{4, 5, 10} {
+		rows := make([]amqp.InteractiveRow, n)
+		for i := range rows {
+			rows[i] = amqp.InteractiveRow{ID: fmt.Sprintf("o%d", i), Title: fmt.Sprintf("Opção %d", i)}
+		}
+		msg, _, err := BuildList(InteractivePayload{
+			Body: "Qual o mais forte?", ButtonText: "Ver opções",
+			Sections: []amqp.InteractiveSection{{Rows: rows}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("%d opções: %v", n, err)
+		}
+		if got := strings.Count(msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()[0].GetButtonParamsJSON(), `"id":`); got != n {
+			t.Fatalf("%d opções: %d ids no payload", n, got)
+		}
+	}
+}
+
+func TestBuildListRefusesRepeatedRowIDs(t *testing.T) {
+	if _, _, err := BuildList(InteractivePayload{
+		Body: "oi", ButtonText: "abrir",
+		Sections: []amqp.InteractiveSection{{Rows: []amqp.InteractiveRow{{ID: "a", Title: "1"}, {ID: "a", Title: "2"}}}},
+	}, nil); err == nil {
+		t.Fatal("ids repetidos fazem o WhatsApp recusar a lista")
 	}
 }
 

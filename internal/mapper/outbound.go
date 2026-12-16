@@ -128,12 +128,12 @@ func buildByType(ctx context.Context, up Uploader, cmd amqp.GatewaySendCommand, 
 		return msg, nil, err
 	case "buttons":
 		if cmd.Interactive == nil {
-			return nil, nil, fmt.Errorf("mapper: type %q requires an interactive payload", cmd.Type)
+			return nil, nil, fmt.Errorf("%w: type %q requires an interactive payload", ErrInteractiveInvalid, cmd.Type)
 		}
 		return BuildButtons(*cmd.Interactive, contextInfoFor(cmd))
 	case "list":
 		if cmd.Interactive == nil {
-			return nil, nil, fmt.Errorf("mapper: type %q requires an interactive payload", cmd.Type)
+			return nil, nil, fmt.Errorf("%w: type %q requires an interactive payload", ErrInteractiveInvalid, cmd.Type)
 		}
 		return BuildList(*cmd.Interactive, contextInfoFor(cmd))
 	default:

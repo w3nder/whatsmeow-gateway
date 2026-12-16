@@ -2,6 +2,7 @@ package mapper
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
@@ -10,6 +11,11 @@ import (
 
 	"github.com/w3nder/whatsmeow-gateway/internal/amqp"
 )
+
+// ErrInteractiveInvalid marca payload de lista/botões que o WhatsApp não aceitaria
+// (sem corpo, sem opção, opções demais, id repetido). O gateway o traduz em
+// interactive_rejected, nunca pelo texto do erro.
+var ErrInteractiveInvalid = errors.New("mapper: interactive payload invalid")
 
 type InteractiveButton = amqp.InteractiveButton
 
@@ -27,13 +33,13 @@ const (
 
 func BuildButtons(p InteractivePayload, ctxInfo *waE2E.ContextInfo) (*waE2E.Message, []waBinary.Node, error) {
 	if p.Body == "" {
-		return nil, nil, fmt.Errorf("mapper: buttons message requires a body")
+		return nil, nil, fmt.Errorf("%w: buttons message requires a body", ErrInteractiveInvalid)
 	}
 	if len(p.Buttons) == 0 {
-		return nil, nil, fmt.Errorf("mapper: buttons message requires at least one button")
+		return nil, nil, fmt.Errorf("%w: buttons message requires at least one button", ErrInteractiveInvalid)
 	}
 	if len(p.Buttons) > maxButtons {
-		return nil, nil, fmt.Errorf("mapper: buttons cannot exceed %d, got %d", maxButtons, len(p.Buttons))
+		return nil, nil, fmt.Errorf("%w: buttons cannot exceed %d, got %d", ErrInteractiveInvalid, maxButtons, len(p.Buttons))
 	}
 
 	nfButtons := make([]*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton, 0, len(p.Buttons))
@@ -88,77 +94,110 @@ func BuildButtons(p InteractivePayload, ctxInfo *waE2E.ContextInfo) (*waE2E.Mess
 
 func BuildList(p InteractivePayload, ctxInfo *waE2E.ContextInfo) (*waE2E.Message, []waBinary.Node, error) {
 	if p.Body == "" {
-		return nil, nil, fmt.Errorf("mapper: list message requires a body")
+		return nil, nil, fmt.Errorf("%w: list message requires a body", ErrInteractiveInvalid)
 	}
 	if p.ButtonText == "" {
-		return nil, nil, fmt.Errorf("mapper: list message requires a button text")
+		return nil, nil, fmt.Errorf("%w: list message requires a button text", ErrInteractiveInvalid)
 	}
 	if len(p.Sections) == 0 {
-		return nil, nil, fmt.Errorf("mapper: list message requires at least one section")
+		return nil, nil, fmt.Errorf("%w: list message requires at least one section", ErrInteractiveInvalid)
 	}
 
-	waSections := make([]*waE2E.ListMessage_Section, 0, len(p.Sections))
+	type listRow struct {
+		Header      string `json:"header"`
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		ID          string `json:"id"`
+	}
+	type listSection struct {
+		Title string    `json:"title"`
+		Rows  []listRow `json:"rows"`
+	}
+
+	sections := make([]listSection, 0, len(p.Sections))
 	totalRows := 0
+	seenIDs := map[string]bool{}
 	for _, section := range p.Sections {
-		waRows := make([]*waE2E.ListMessage_Row, 0, len(section.Rows))
+		rows := make([]listRow, 0, len(section.Rows))
 		for _, row := range section.Rows {
 			totalRows++
 			if totalRows > maxListRows {
-				return nil, nil, fmt.Errorf("mapper: list rows cannot exceed %d", maxListRows)
+				return nil, nil, fmt.Errorf("%w: list rows cannot exceed %d", ErrInteractiveInvalid, maxListRows)
 			}
 
 			rowID := row.ID
 			if rowID == "" {
 				rowID = row.Title
 			}
-			waRows = append(waRows, &waE2E.ListMessage_Row{
-				RowID:       proto.String(rowID),
-				Title:       proto.String(truncateRunes(row.Title, maxListTitleLen)),
-				Description: proto.String(truncateRunes(row.Description, maxListDescLen)),
+			if seenIDs[rowID] {
+				return nil, nil, fmt.Errorf("%w: list row ids must be unique, %q repeats", ErrInteractiveInvalid, rowID)
+			}
+			seenIDs[rowID] = true
+			rows = append(rows, listRow{
+				Title:       truncateRunes(row.Title, maxListTitleLen),
+				Description: truncateRunes(row.Description, maxListDescLen),
+				ID:          rowID,
 			})
 		}
-		if len(waRows) == 0 {
+		if len(rows) == 0 {
 			continue
 		}
-		waSections = append(waSections, &waE2E.ListMessage_Section{
-			Title: proto.String(truncateRunes(section.Title, maxListTitleLen)),
-			Rows:  waRows,
-		})
+		sections = append(sections, listSection{Title: truncateRunes(section.Title, maxListTitleLen), Rows: rows})
 	}
 
-	if len(waSections) == 0 {
-		return nil, nil, fmt.Errorf("mapper: list message requires at least one row")
+	if len(sections) == 0 {
+		return nil, nil, fmt.Errorf("%w: list message requires at least one row", ErrInteractiveInvalid)
 	}
 
-	listMessage := &waE2E.ListMessage{
-		Description: proto.String(truncateRunes(p.Body, maxBodyLen)),
-		ButtonText:  proto.String(truncateRunes(p.ButtonText, maxButtonTitleLen)),
-		ListType:    waE2E.ListMessage_SINGLE_SELECT.Enum(),
-		Sections:    waSections,
+	// A lista viaja como InteractiveMessage/native_flow "single_select" (mesmo
+	// envelope dos botões, que o WhatsApp aceita). O formato antigo
+	// (ListMessage dentro de DocumentWithCaptionMessage + biz/list product_list)
+	// era recusado pelo servidor com o erro 479.
+	paramsJSON, err := json.Marshal(struct {
+		Title    string        `json:"title"`
+		Sections []listSection `json:"sections"`
+	}{truncateRunes(p.ButtonText, maxButtonTitleLen), sections})
+	if err != nil {
+		return nil, nil, fmt.Errorf("mapper: encode list params: %w", err)
+	}
+
+	interactiveMessage := &waE2E.InteractiveMessage{
+		Body: &waE2E.InteractiveMessage_Body{
+			Text: proto.String(truncateRunes(p.Body, maxBodyLen)),
+		},
 		ContextInfo: ctxInfo,
-	}
-	if p.Footer != "" {
-		listMessage.FooterText = proto.String(truncateRunes(p.Footer, maxFooterLen))
-	}
-
-	message := &waE2E.Message{
-		DocumentWithCaptionMessage: &waE2E.FutureProofMessage{
-			Message: &waE2E.Message{
-				ListMessage: listMessage,
+		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+				Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{{
+					Name:             proto.String("single_select"),
+					ButtonParamsJSON: proto.String(string(paramsJSON)),
+				}},
+				MessageParamsJSON: proto.String(""),
 			},
 		},
+	}
+	if p.Footer != "" {
+		interactiveMessage.Footer = &waE2E.InteractiveMessage_Footer{
+			Text: proto.String(truncateRunes(p.Footer, maxFooterLen)),
+		}
 	}
 
 	nodes := []waBinary.Node{
 		{
 			Tag: "biz",
 			Content: []waBinary.Node{
-				{Tag: "list", Attrs: waBinary.Attrs{"type": "product_list", "v": "2"}},
+				{
+					Tag:   "interactive",
+					Attrs: waBinary.Attrs{"type": "native_flow", "v": "1"},
+					Content: []waBinary.Node{
+						{Tag: "native_flow", Attrs: waBinary.Attrs{"v": "2", "name": "single_select"}},
+					},
+				},
 			},
 		},
 	}
 
-	return message, nodes, nil
+	return &waE2E.Message{InteractiveMessage: interactiveMessage}, nodes, nil
 }
 
 func buildNativeFlowButtonParams(button InteractiveButton) (string, []byte, error) {
