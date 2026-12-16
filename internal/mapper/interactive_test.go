@@ -1,12 +1,14 @@
 package mapper
 
 import (
-	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
+	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 
 	"github.com/w3nder/whatsmeow-gateway/internal/amqp"
 )
@@ -128,56 +130,57 @@ func TestBuildListKeepsSectionsAndRowsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if msg.GetDocumentWithCaptionMessage() != nil || msg.GetListMessage() != nil {
-		t.Fatal("o formato antigo (ListMessage em DocumentWithCaptionMessage) é recusado pelo WhatsApp com o erro 479")
+	list := msg.GetDocumentWithCaptionMessage().GetMessage().GetListMessage()
+	if list == nil {
+		t.Fatal("a list must travel inside DocumentWithCaptionMessage, or whatsapp will not render it")
 	}
-	im := msg.GetInteractiveMessage()
-	if im == nil || im.GetBody().GetText() != "Escolha um horário" || im.GetFooter().GetText() != "Atendimento" {
-		t.Fatalf("interactive = %+v", im)
+	if list.GetButtonText() != "Ver horários" {
+		t.Fatalf("buttonText = %q", list.GetButtonText())
 	}
-	buttons := im.GetNativeFlowMessage().GetButtons()
-	if len(buttons) != 1 || buttons[0].GetName() != "single_select" {
-		t.Fatalf("buttons = %+v", buttons)
+	if list.GetListType() != waE2E.ListMessage_SINGLE_SELECT {
+		t.Fatalf("listType = %v", list.GetListType())
 	}
-	var params struct {
-		Title    string `json:"title"`
-		Sections []struct {
-			Title string `json:"title"`
-			Rows  []struct {
-				Title       string `json:"title"`
-				Description string `json:"description"`
-				ID          string `json:"id"`
-			} `json:"rows"`
-		} `json:"sections"`
+
+	sections := list.GetSections()
+	if len(sections) != 2 || sections[0].GetTitle() != "Manhã" || sections[1].GetTitle() != "Tarde" {
+		t.Fatalf("sections = %+v", sections)
 	}
-	if err := json.Unmarshal([]byte(buttons[0].GetButtonParamsJSON()), &params); err != nil {
-		t.Fatal(err)
-	}
-	if params.Title != "Ver horários" {
-		t.Fatalf("title = %q", params.Title)
-	}
-	if len(params.Sections) != 2 || params.Sections[0].Title != "Manhã" || params.Sections[1].Title != "Tarde" {
-		t.Fatalf("sections = %+v", params.Sections)
-	}
-	rows := params.Sections[0].Rows
-	if len(rows) != 2 || rows[0].Title != "09:00" || rows[0].ID != "m1" || rows[1].Description != "última vaga" {
+	rows := sections[0].GetRows()
+	if len(rows) != 2 || rows[0].GetTitle() != "09:00" || rows[1].GetDescription() != "última vaga" {
 		t.Fatalf("rows = %+v", rows)
 	}
 
-	if len(nodes) == 0 || nodes[0].Tag != "biz" {
-		t.Fatalf("expected the biz node, got %+v", nodes)
+	if len(nodes) != 0 {
+		t.Fatalf("a whatsmeow já monta o biz da lista; um nosso duplica e dá erro 479: %+v", nodes)
 	}
-	bizContent, ok := nodes[0].Content.([]waBinary.Node)
-	if !ok || len(bizContent) != 1 || bizContent[0].Tag != "interactive" {
-		t.Fatalf("biz content = %+v", nodes[0].Content)
+	biz := listBizNodes(msg)
+	if len(biz) != 1 {
+		t.Fatalf("a lista precisa de exatamente um nó biz, veio %d", len(biz))
 	}
-	if bizContent[0].Attrs["type"] != "native_flow" {
-		t.Fatalf("interactive attrs = %+v", bizContent[0].Attrs)
+	content, ok := biz[0].Content.([]waBinary.Node)
+	if !ok || len(content) != 1 || content[0].Tag != "list" {
+		t.Fatalf("biz content = %+v", biz[0].Content)
 	}
-	nf, ok := bizContent[0].Content.([]waBinary.Node)
-	if !ok || len(nf) != 1 || nf[0].Tag != "native_flow" || nf[0].Attrs["name"] != "single_select" {
-		t.Fatalf("native_flow node = %+v", bizContent[0].Content)
+	if content[0].Attrs["type"] != "product_list" || content[0].Attrs["v"] != "2" {
+		t.Fatalf("list attrs = %+v", content[0].Attrs)
 	}
+}
+
+// listBizNodes devolve os nós biz que a whatsmeow põe na mensagem enviada. O último
+// parâmetro de GetMessageContent é de tipo não exportado, daí o reflect.
+func listBizNodes(msg *waE2E.Message) []waBinary.Node {
+	method := reflect.ValueOf((&whatsmeow.Client{}).DangerousInternals()).MethodByName("GetMessageContent")
+	out := method.Call([]reflect.Value{
+		reflect.ValueOf(waBinary.Node{}), reflect.ValueOf(msg), reflect.ValueOf(waBinary.Attrs{}),
+		reflect.ValueOf(false), reflect.Zero(method.Type().In(4)),
+	})
+	var biz []waBinary.Node
+	for _, node := range out[0].Interface().([]waBinary.Node) {
+		if node.Tag == "biz" {
+			biz = append(biz, node)
+		}
+	}
+	return biz
 }
 
 func TestBuildListWithFourToTenOptionsKeepsUniqueIDs(t *testing.T) {
@@ -193,8 +196,12 @@ func TestBuildListWithFourToTenOptionsKeepsUniqueIDs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%d opções: %v", n, err)
 		}
-		if got := strings.Count(msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()[0].GetButtonParamsJSON(), `"id":`); got != n {
-			t.Fatalf("%d opções: %d ids no payload", n, got)
+		ids := map[string]bool{}
+		for _, row := range msg.GetDocumentWithCaptionMessage().GetMessage().GetListMessage().GetSections()[0].GetRows() {
+			ids[row.GetRowID()] = true
+		}
+		if len(ids) != n {
+			t.Fatalf("%d opções: %d ids no payload", n, len(ids))
 		}
 	}
 }
