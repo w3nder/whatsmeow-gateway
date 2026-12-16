@@ -366,7 +366,7 @@ func (m *Manager) finish(ctx context.Context, t *Tracked, reason string) {
 		}
 		if !known {
 			m.log.Warn("call: unmapped end reason",
-				"callId", t.CallID, "reason", reason)
+				"channel_id", t.ChannelID, "call_id", t.CallID, "reason", reason)
 		}
 		if !t.AnsweredAt.IsZero() {
 			evt.Duration = int(m.opts.Now().Sub(t.AnsweredAt).Seconds())

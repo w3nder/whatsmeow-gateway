@@ -268,8 +268,8 @@ continua falhando com `call_not_found`, porque para elas (`answer`, `video.*`, `
 é omitido quando igual. Texto fora do mapa vira `unknown` com `rawReason` preenchido
 (e um log de aviso no gateway).
 
-Regra de `terminated`: chamada de saída sem tempo de conversa vira `no_answer`; com
-tempo de conversa, ou de entrada, vira `hangup`. Quedas do canal e falhas de envio ou
+Regra de `terminated`: chamada (de saída ou de entrada) sem tempo de conversa vira
+`no_answer` (chamada perdida); com tempo de conversa vira `hangup`. Quedas do canal e falhas de envio ou
 preparo viram `failed`. Fechamento local e vazio viram `hangup`.
 
 A normalização vale só para o evento publicado: a ponte SIP segue recebendo o motivo

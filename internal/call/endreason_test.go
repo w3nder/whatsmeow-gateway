@@ -35,7 +35,8 @@ func TestNormalizeEndReason(t *testing.T) {
 		{"falha de conexão", "connect_failure", DirectionOutbound, false, "failed", true},
 		{"terminated saída sem conversa", "terminated", DirectionOutbound, false, "no_answer", true},
 		{"terminated saída com conversa", "terminated", DirectionOutbound, true, "hangup", true},
-		{"terminated entrada", "terminated", DirectionInbound, false, "hangup", true},
+		{"terminated entrada não atendida", "terminated", DirectionInbound, false, "no_answer", true},
+		{"terminated entrada com conversa", "terminated", DirectionInbound, true, "hangup", true},
 		{"texto inédito", "algo_novo", DirectionOutbound, false, "unknown", false},
 	}
 	for _, c := range casos {

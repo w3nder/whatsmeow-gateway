@@ -32,7 +32,7 @@ func NormalizeEndReason(raw, direction string, answered bool) (reason string, kn
 		"client_outdated", "connect_failure":
 		return EndFailed, true
 	case "terminated":
-		if direction == DirectionOutbound && !answered {
+		if !answered {
 			return EndNoAnswer, true
 		}
 		return EndHangup, true
