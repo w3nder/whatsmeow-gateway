@@ -60,6 +60,7 @@ func TestSendFailureCodeInteractiveRejected(t *testing.T) {
 		{"buttons over limit", fmt.Errorf("gateway: build outbound m: %w", fmt.Errorf("%w: buttons cannot exceed 3", mapper.ErrInteractiveInvalid)), "interactive_rejected", "buttons"},
 		{"server 479 on list", fmt.Errorf("gateway: send m: %w", fmt.Errorf("%w %d", whatsmeow.ErrServerReturnedError, 479)), "interactive_rejected", "list"},
 		{"server 479 on buttons", fmt.Errorf("gateway: send m: %w", fmt.Errorf("%w %d", whatsmeow.ErrServerReturnedError, 479)), "interactive_rejected", "buttons"},
+		{"server 503 on list stays generic", fmt.Errorf("gateway: send m: %w", fmt.Errorf("%w %d", whatsmeow.ErrServerReturnedError, 503)), "gateway_send_error", "list"},
 		{"server error on text stays generic", fmt.Errorf("%w %d", whatsmeow.ErrServerReturnedError, 479), "gateway_send_error", "text"},
 		{"timeout on list stays generic", fmt.Errorf("gateway: send m: %w", errors.New("timeout")), "gateway_send_error", "list"},
 		{"479 text without typed error on list", errors.New("server returned error 479"), "gateway_send_error", "list"},

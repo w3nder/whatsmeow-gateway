@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -729,7 +730,7 @@ func sendFailureCode(err error, cmdType string) string {
 		return sendFailureCodeRecipientNotOnWhatsApp
 	case errors.Is(err, mapper.ErrInteractiveInvalid):
 		return sendFailureCodeInteractiveRejected
-	case errors.Is(err, whatsmeow.ErrServerReturnedError) && (cmdType == "list" || cmdType == "buttons"):
+	case errors.Is(err, whatsmeow.ErrServerReturnedError) && (cmdType == "list" || cmdType == "buttons") && strings.HasSuffix(err.Error(), " 479"):
 		return sendFailureCodeInteractiveRejected
 	default:
 		return sendFailureCodeGeneric
