@@ -900,8 +900,13 @@ func (g *gateway) connectedIdentity(ctx context.Context, channelID string) (phon
 }
 
 func (g *gateway) publishChannelStatus(channelID, status, reason string) {
+	tenantID := g.tenantFor(channelID)
+	if tenantID == "" {
+		g.logger.Info("gateway: status of a forgotten channel not published", "channel_id", channelID, "status", status, "reason", reason)
+		return
+	}
 	event := amqp.ChannelStatusEvent{
-		TenantID:  g.tenantFor(channelID),
+		TenantID:  tenantID,
 		ChannelID: channelID,
 		Status:    status,
 		Reason:    reason,
