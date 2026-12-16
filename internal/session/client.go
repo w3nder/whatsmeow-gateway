@@ -72,8 +72,9 @@ type WAClient interface {
 }
 
 type waClient struct {
-	client *whatsmeow.Client
-	caller call.Caller
+	client      *whatsmeow.Client
+	caller      call.Caller
+	interactive *interactiveSender
 }
 
 func NewWAClient(channelID string, device *store.Device, log waLog.Logger, slogger *slog.Logger) WAClient {
@@ -81,7 +82,7 @@ func NewWAClient(channelID string, device *store.Device, log waLog.Logger, slogg
 	ConfigureAutoReconnect(client)
 	ConfigureDurableAck(client)
 
-	w := &waClient{client: client}
+	w := &waClient{client: client, interactive: newInteractiveSender(client)}
 	caller, err := newCallerAdapter(client)
 	if err != nil {
 		slogger.Error("session: voip hook unavailable, calls disabled", "channel_id", channelID, "error", err)
@@ -150,11 +151,16 @@ func (w *waClient) DisplayName() string {
 
 func (w *waClient) SendMessage(ctx context.Context, to types.JID, msg *waE2E.Message, id types.MessageID, nodes []waBinary.Node) (whatsmeow.SendResponse, error) {
 	if hasBizNode(nodes) {
+		if isDirectChat(to) {
+			return w.interactive.send(ctx, to, msg, id, nodes)
+		}
 		var err error
 		if msg, err = withoutAutomaticBiz(msg); err != nil {
 			return whatsmeow.SendResponse{}, err
 		}
 	}
+	w.interactive.mu.Lock()
+	defer w.interactive.mu.Unlock()
 	return w.client.SendMessage(ctx, to, msg, sendExtra(id, nodes))
 }
 
@@ -162,13 +168,11 @@ func hasBizNode(nodes []waBinary.Node) bool {
 	return slices.ContainsFunc(nodes, func(n waBinary.Node) bool { return n.Tag == "biz" })
 }
 
-// withoutAutomaticBiz impede um segundo <biz> na stanza. O whatsmeow acrescenta o dele
-// (<list type="single_select"> ou <buttons>) sempre que enxerga ListMessage/ButtonsMessage,
-// mesmo dentro de wrappers e mesmo com o nosso em AdditionalNodes, e não há opção para
-// desligar. Aqui o conteúdo vai como campo protobuf desconhecido: os bytes enviados são
-// equivalentes, mas o whatsmeow não reconhece o tipo.
+// withoutAutomaticBiz evita o segundo <biz> nos grupos, que seguem pelo Client.SendMessage.
+// O conteúdo vai como campo protobuf desconhecido: o destinatário decodifica a mesma
+// mensagem, mas o whatsmeow não reconhece o tipo e não acrescenta o <biz> dele.
 //
-// Efeito colateral: a lista sai com type="text" e sem mediatype="list" no <enc>.
+// Conversas individuais usam interactiveSender, que também preserva mediatype e reenvio.
 func withoutAutomaticBiz(msg *waE2E.Message) (*waE2E.Message, error) {
 	if msg.GetListMessage() == nil && msg.GetButtonsMessage() == nil {
 		return msg, nil
