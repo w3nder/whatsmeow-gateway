@@ -171,6 +171,7 @@ type Event struct {
 	IsVideo       bool             `json:"isVideo,omitempty"`
 	Duration      int              `json:"duration,omitempty"`
 	Reason        string           `json:"reason,omitempty"`
+	RawReason     string           `json:"rawReason,omitempty"`
 	Muted         *bool            `json:"muted,omitempty"`
 	Media         *Media           `json:"media,omitempty"`
 	PeerMedia     *Media           `json:"peerMedia,omitempty"`

@@ -136,7 +136,7 @@ func TestCallEndingDuringTheIdentityLookupIsStillReported(t *testing.T) {
 			return call.Identity{PhoneNumberID: channelID, TenantID: "t1"}
 		},
 		func(string) senderid.Resolver {
-			return hookResolver{during: func() { lc.fireEnd("cancelled") }}
+			return hookResolver{during: func() { lc.fireEnd("rejected") }}
 		},
 		nil,
 		call.Options{TmpDir: t.TempDir(), Now: time.Now},
@@ -151,8 +151,8 @@ func TestCallEndingDuringTheIdentityLookupIsStillReported(t *testing.T) {
 	if len(ended) != 1 {
 		t.Fatalf("got %d ended events, want 1 for a call that ended while it was being tracked", len(ended))
 	}
-	if ended[0].Reason != "cancelled" {
-		t.Errorf("reason = %q, want cancelled", ended[0].Reason)
+	if ended[0].Reason != "rejected" {
+		t.Errorf("reason = %q, want rejected", ended[0].Reason)
 	}
 
 	if _, ok := m.Get("chan-a", "C1"); ok {
@@ -169,7 +169,7 @@ func TestAnEarlyEndIsReportedAfterTheCallsArrival(t *testing.T) {
 			return call.Identity{PhoneNumberID: channelID, TenantID: "t1"}
 		},
 		func(string) senderid.Resolver {
-			return hookResolver{during: func() { lc.fireEnd("cancelled") }}
+			return hookResolver{during: func() { lc.fireEnd("rejected") }}
 		},
 		nil,
 		call.Options{TmpDir: t.TempDir(), Now: time.Now},
