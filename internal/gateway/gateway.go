@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -702,7 +703,7 @@ func (g *gateway) publishSendFailure(ctx context.Context, cmd amqp.GatewaySendCo
 		Status:            "failed",
 		Timestamp:         strconv.FormatInt(time.Now().Unix(), 10),
 		Error: &mapper.StatusError{
-			Code:   sendFailureCode(cause),
+			Code:   sendFailureCode(cause, cmd.Type),
 			Reason: cause.Error(),
 		},
 	}); err != nil {
@@ -716,9 +717,10 @@ const (
 	sendFailureCodeSessionMissing         = "session_missing"
 	sendFailureCodeSessionDown            = "session_down"
 	sendFailureCodeRecipientNotOnWhatsApp = "recipient_not_on_whatsapp"
+	sendFailureCodeInteractiveRejected    = "interactive_rejected"
 )
 
-func sendFailureCode(err error) string {
+func sendFailureCode(err error, cmdType string) string {
 	switch {
 	case errors.Is(err, session.ErrNoSession):
 		return sendFailureCodeSessionMissing
@@ -726,6 +728,10 @@ func sendFailureCode(err error) string {
 		return sendFailureCodeSessionDown
 	case errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp):
 		return sendFailureCodeRecipientNotOnWhatsApp
+	case errors.Is(err, mapper.ErrInteractiveInvalid):
+		return sendFailureCodeInteractiveRejected
+	case errors.Is(err, whatsmeow.ErrServerReturnedError) && (cmdType == "list" || cmdType == "buttons") && strings.HasSuffix(err.Error(), " 479"):
+		return sendFailureCodeInteractiveRejected
 	default:
 		return sendFailureCodeGeneric
 	}
