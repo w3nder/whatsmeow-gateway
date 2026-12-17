@@ -1,8 +1,11 @@
 package mapper
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -101,15 +104,9 @@ func TestBuildButtonsFallsBackToTheDisplayTextWhenAButtonHasNoID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	buttons := msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()
-	if len(buttons) != 2 {
-		t.Fatalf("expected 2 buttons, got %d", len(buttons))
-	}
-	if !strings.Contains(buttons[0].GetButtonParamsJSON(), `"id":"Sim"`) {
-		t.Fatalf("button 0 params = %q", buttons[0].GetButtonParamsJSON())
-	}
-	if !strings.Contains(buttons[1].GetButtonParamsJSON(), `"id":"Não"`) {
-		t.Fatalf("button 1 params = %q", buttons[1].GetButtonParamsJSON())
+	buttons := msg.GetButtonsMessage().GetButtons()
+	if len(buttons) != 2 || buttons[0].GetButtonID() != "Sim" || buttons[1].GetButtonID() != "Não" {
+		t.Fatalf("buttons = %+v", buttons)
 	}
 }
 
@@ -127,39 +124,102 @@ func TestBuildListKeepsSectionsAndRowsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	list := msg.GetDocumentWithCaptionMessage().GetMessage().GetListMessage()
+	list := msg.GetListMessage()
 	if list == nil {
-		t.Fatal("a list must travel inside DocumentWithCaptionMessage, or whatsapp will not render it")
+		t.Fatalf("a lista deve ir como ListMessage sem wrapper, got %+v", msg)
 	}
-	if list.GetButtonText() != "Ver horários" {
-		t.Fatalf("buttonText = %q", list.GetButtonText())
+	if list.GetDescription() != "Escolha um horário" || list.GetFooterText() != "Atendimento" || list.GetButtonText() != "Ver horários" {
+		t.Fatalf("list = %+v", list)
 	}
 	if list.GetListType() != waE2E.ListMessage_SINGLE_SELECT {
 		t.Fatalf("listType = %v", list.GetListType())
 	}
-
 	sections := list.GetSections()
 	if len(sections) != 2 || sections[0].GetTitle() != "Manhã" || sections[1].GetTitle() != "Tarde" {
 		t.Fatalf("sections = %+v", sections)
 	}
 	rows := sections[0].GetRows()
-	if len(rows) != 2 || rows[0].GetTitle() != "09:00" || rows[1].GetDescription() != "última vaga" {
+	if len(rows) != 2 || rows[0].GetTitle() != "09:00" || rows[0].GetRowID() != "m1" || rows[0].Description != nil || rows[1].GetDescription() != "última vaga" {
 		t.Fatalf("rows = %+v", rows)
 	}
 
-	if len(nodes) == 0 || nodes[0].Tag != "biz" {
-		t.Fatalf("expected the biz node, got %+v", nodes)
+	listNode := hostedBizChild(t, nodes)
+	if listNode.Tag != "list" || listNode.Attrs["type"] != "product_list" || listNode.Attrs["v"] != "2" {
+		t.Fatalf("list node = %+v", listNode)
 	}
-	bizContent, ok := nodes[0].Content.([]waBinary.Node)
-	if !ok || len(bizContent) != 1 {
+}
+
+func hostedBizChild(t *testing.T, nodes []waBinary.Node) waBinary.Node {
+	t.Helper()
+	if len(nodes) != 1 || nodes[0].Tag != "biz" {
+		t.Fatalf("expected a single biz node, got %+v", nodes)
+	}
+	attrs := nodes[0].Attrs
+	if attrs["actual_actors"] != "2" || attrs["host_storage"] != "2" {
+		t.Fatalf("biz attrs = %+v", attrs)
+	}
+	ts, _ := attrs["privacy_mode_ts"].(string)
+	if sec, err := strconv.ParseInt(ts, 10, 64); err != nil || time.Since(time.Unix(sec, 0)).Abs() > time.Minute {
+		t.Fatalf("privacy_mode_ts = %v", attrs["privacy_mode_ts"])
+	}
+	content, _ := nodes[0].Content.([]waBinary.Node)
+	if len(content) != 2 || content[1].Tag != "quality_control" || content[1].Attrs["source_type"] != "third_party" {
 		t.Fatalf("biz content = %+v", nodes[0].Content)
 	}
-	listNode := bizContent[0]
-	if listNode.Tag != "list" {
-		t.Fatalf("expected the list node, got %q", listNode.Tag)
+	return content[0]
+}
+
+func TestBuildButtonsSendsReplyOnlyButtonsAsButtonsMessage(t *testing.T) {
+	msg, nodes, err := BuildButtons(InteractivePayload{
+		Body:    "Confirma?",
+		Footer:  "Atendimento",
+		Buttons: []InteractiveButton{{ID: "s", Text: "Sim"}, {Text: "Não"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if listNode.Attrs["type"] != "product_list" || listNode.Attrs["v"] != "2" {
-		t.Fatalf("list attrs = %+v", listNode.Attrs)
+
+	bm := msg.GetButtonsMessage()
+	if bm.GetContentText() != "Confirma?" || bm.GetFooterText() != "Atendimento" || bm.GetHeaderType() != waE2E.ButtonsMessage_EMPTY {
+		t.Fatalf("buttons message = %+v", msg)
+	}
+	buttons := bm.GetButtons()
+	if len(buttons) != 2 || buttons[0].GetButtonID() != "s" || buttons[0].GetButtonText().GetDisplayText() != "Sim" || buttons[0].GetType() != waE2E.ButtonsMessage_Button_RESPONSE {
+		t.Fatalf("buttons = %+v", buttons)
+	}
+
+	interactive := hostedBizChild(t, nodes)
+	flow, _ := interactive.Content.([]waBinary.Node)
+	if interactive.Tag != "interactive" || len(flow) != 1 || flow[0].Attrs["v"] != "9" || flow[0].Attrs["name"] != "mixed" {
+		t.Fatalf("interactive node = %+v", interactive)
+	}
+}
+
+func TestBuildListWithFourToTenOptionsKeepsUniqueIDs(t *testing.T) {
+	for _, n := range []int{4, 5, 10} {
+		rows := make([]amqp.InteractiveRow, n)
+		for i := range rows {
+			rows[i] = amqp.InteractiveRow{ID: fmt.Sprintf("o%d", i), Title: fmt.Sprintf("Opção %d", i)}
+		}
+		msg, _, err := BuildList(InteractivePayload{
+			Body: "Qual o mais forte?", ButtonText: "Ver opções",
+			Sections: []amqp.InteractiveSection{{Rows: rows}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("%d opções: %v", n, err)
+		}
+		if got := len(msg.GetListMessage().GetSections()[0].GetRows()); got != n {
+			t.Fatalf("%d opções: %d linhas na lista", n, got)
+		}
+	}
+}
+
+func TestBuildListRefusesRepeatedRowIDs(t *testing.T) {
+	if _, _, err := BuildList(InteractivePayload{
+		Body: "oi", ButtonText: "abrir",
+		Sections: []amqp.InteractiveSection{{Rows: []amqp.InteractiveRow{{ID: "a", Title: "1"}, {ID: "a", Title: "2"}}}},
+	}, nil); err == nil {
+		t.Fatal("ids repetidos fazem o WhatsApp recusar a lista")
 	}
 }
 

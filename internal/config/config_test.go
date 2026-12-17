@@ -63,3 +63,25 @@ func TestSIPBridgeRequiresTheSecretKey(t *testing.T) {
 		t.Fatal("want an error with an invalid LITE_SIP_SECRET_KEY")
 	}
 }
+
+func TestConfigAutoGain(t *testing.T) {
+	requiredEnv(t)
+	cases := []struct {
+		name  string
+		value *string
+		want  bool
+	}{{"ausente", nil, true}, {"0", ptr("0"), false}, {"1", ptr("1"), true}, {"false", ptr("false"), false}, {"off", ptr("OFF"), false}}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.value != nil {
+				t.Setenv("SIPBRIDGE_AUTOGAIN", *c.value)
+			}
+			cfg, err := config.Load()
+			if err != nil || cfg.CallAutoGain != c.want {
+				t.Fatalf("SIPBRIDGE_AUTOGAIN=%s → CallAutoGain=%v (%v), quer %v", c.name, cfg.CallAutoGain, err, c.want)
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }

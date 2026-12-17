@@ -134,7 +134,7 @@ JID do dispositivo nem com o número real da linha.
 | `incoming` | Chegou uma chamada | `isVideo` |
 | `ringing` | Chamada de saída na linha | `isVideo`, `commandId` |
 | `accepted` | Mídia começou | — |
-| `ended` | Chamada encerrada | `duration`, `reason` |
+| `ended` | Chamada encerrada | `duration`, `reason`, `rawReason` |
 | `recording` | Gravação da chamada subiu para o S3 | `media`, `peerMedia`, `operatorMedia`, `videoMedia` |
 | `state` | Fase mudou ou mute mudou | `state`, `muted` |
 | `video.state` | Estado de vídeo do peer | `video` |
@@ -259,6 +259,22 @@ registrado esse estado já vale — o comando sai como `command.ack`, não como
 terminam a chamada de qualquer forma. Toda outra ação sobre um `callId` inexistente
 continua falhando com `call_not_found`, porque para elas (`answer`, `video.*`, `play`,
 `reaction`, etc.) uma chamada ausente realmente significa que a ação não pode acontecer.
+
+### Motivo do fim da chamada (`ended`)
+
+`reason` vem de uma lista fechada: `hangup`, `busy`, `rejected`, `no_answer`,
+`unavailable`, `accepted_elsewhere`, `rejected_elsewhere`, `failed`, `calls_off`,
+`unknown`. `rawReason` (opcional) traz o texto original quando ele difere de `reason`;
+é omitido quando igual. Texto fora do mapa vira `unknown` com `rawReason` preenchido
+(e um log de aviso no gateway).
+
+Regra de `terminated`: chamada (de saída ou de entrada) sem tempo de conversa vira
+`no_answer` (chamada perdida); com tempo de conversa vira `hangup`. Quedas do canal e falhas de envio ou
+preparo viram `failed`. Fechamento local e vazio viram `hangup`.
+
+A normalização vale só para o evento publicado: a ponte SIP segue recebendo o motivo
+original (causas Q.850 não mudam). Consumidores devem tratar `reason` desconhecido como
+`unknown`.
 
 ## Mídia ao vivo (WebSocket)
 

@@ -2,7 +2,9 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -14,6 +16,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/w3nder/whatsmeow-gateway/internal/call"
 	"github.com/w3nder/whatsmeow-gateway/internal/deviceprops"
@@ -69,8 +72,9 @@ type WAClient interface {
 }
 
 type waClient struct {
-	client *whatsmeow.Client
-	caller call.Caller
+	client      *whatsmeow.Client
+	caller      call.Caller
+	interactive *interactiveSender
 }
 
 func NewWAClient(channelID string, device *store.Device, log waLog.Logger, slogger *slog.Logger) WAClient {
@@ -78,7 +82,7 @@ func NewWAClient(channelID string, device *store.Device, log waLog.Logger, slogg
 	ConfigureAutoReconnect(client)
 	ConfigureDurableAck(client)
 
-	w := &waClient{client: client}
+	w := &waClient{client: client, interactive: newInteractiveSender(client)}
 	caller, err := newCallerAdapter(client)
 	if err != nil {
 		slogger.Error("session: voip hook unavailable, calls disabled", "channel_id", channelID, "error", err)
@@ -146,7 +150,42 @@ func (w *waClient) DisplayName() string {
 }
 
 func (w *waClient) SendMessage(ctx context.Context, to types.JID, msg *waE2E.Message, id types.MessageID, nodes []waBinary.Node) (whatsmeow.SendResponse, error) {
+	if hasBizNode(nodes) {
+		if isDirectChat(to) {
+			return w.interactive.send(ctx, to, msg, id, nodes)
+		}
+		var err error
+		if msg, err = withoutAutomaticBiz(msg); err != nil {
+			return whatsmeow.SendResponse{}, err
+		}
+	}
+	w.interactive.mu.Lock()
+	defer w.interactive.mu.Unlock()
 	return w.client.SendMessage(ctx, to, msg, sendExtra(id, nodes))
+}
+
+func hasBizNode(nodes []waBinary.Node) bool {
+	return slices.ContainsFunc(nodes, func(n waBinary.Node) bool { return n.Tag == "biz" })
+}
+
+// withoutAutomaticBiz evita o segundo <biz> nos grupos, que seguem pelo Client.SendMessage.
+// O conteúdo vai como campo protobuf desconhecido: o destinatário decodifica a mesma
+// mensagem, mas o whatsmeow não reconhece o tipo e não acrescenta o <biz> dele.
+//
+// Conversas individuais usam interactiveSender, que também preserva mediatype e reenvio.
+func withoutAutomaticBiz(msg *waE2E.Message) (*waE2E.Message, error) {
+	if msg.GetListMessage() == nil && msg.GetButtonsMessage() == nil {
+		return msg, nil
+	}
+	raw, err := proto.Marshal(&waE2E.Message{ListMessage: msg.ListMessage, ButtonsMessage: msg.ButtonsMessage})
+	if err != nil {
+		return nil, fmt.Errorf("session: encode interactive message: %w", err)
+	}
+	opaque := proto.Clone(msg).(*waE2E.Message)
+	opaque.ListMessage = nil
+	opaque.ButtonsMessage = nil
+	opaque.ProtoReflect().SetUnknown(append(opaque.ProtoReflect().GetUnknown(), raw...))
+	return opaque, nil
 }
 
 func sendExtra(id types.MessageID, nodes []waBinary.Node) whatsmeow.SendRequestExtra {

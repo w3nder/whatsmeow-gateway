@@ -691,8 +691,8 @@ func TestBuildOutboundRoutesButtonsAndList(t *testing.T) {
 	if to.User != "5511999998888" {
 		t.Fatalf("to = %s", to)
 	}
-	if msg.GetInteractiveMessage() == nil {
-		t.Fatal("expected an interactive message")
+	if msg.GetButtonsMessage() == nil {
+		t.Fatal("expected a buttons message")
 	}
 	if len(nodes) == 0 {
 		t.Fatal("buttons must carry their binary nodes")
@@ -706,7 +706,7 @@ func TestBuildOutboundRoutesButtonsAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if listMsg.GetDocumentWithCaptionMessage().GetMessage().GetListMessage() == nil {
+	if listMsg.GetListMessage() == nil {
 		t.Fatal("expected a list message")
 	}
 	if len(listNodes) == 0 {
@@ -727,7 +727,7 @@ func TestBuildOutboundButtonsReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctxInfo := msg.GetInteractiveMessage().GetContextInfo()
+	ctxInfo := msg.GetButtonsMessage().GetContextInfo()
 	if ctxInfo.GetStanzaID() != "wamid.quoted-buttons" {
 		t.Fatalf("expected ContextInfo.StanzaID=wamid.quoted-buttons, got %q", ctxInfo.GetStanzaID())
 	}
@@ -746,7 +746,7 @@ func TestBuildOutboundListReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := msg.GetDocumentWithCaptionMessage().GetMessage().GetListMessage()
+	list := msg.GetListMessage()
 	if list == nil {
 		t.Fatalf("expected a list message, got %+v", msg)
 	}

@@ -38,6 +38,7 @@ type Config struct {
 	RpcDrainTimeout      time.Duration
 	CallTmpDir           string
 	CallRecord           bool
+	CallAutoGain         bool
 	CallMediaAddr        string
 	CallMediaTokenSecret string
 	CallMediaOrigins     []string
@@ -65,6 +66,7 @@ func Load() (Config, error) {
 		RpcDrainTimeout:      30 * time.Second,
 		CallTmpDir:           os.Getenv("GATEWAY_CALL_TMPDIR"),
 		CallRecord:           os.Getenv("GATEWAY_CALL_RECORD") != "false",
+		CallAutoGain:         autoGainEnabled(os.Getenv("SIPBRIDGE_AUTOGAIN")),
 		CallMediaAddr:        os.Getenv("CALL_MEDIA_ADDR"),
 		CallMediaTokenSecret: os.Getenv("CALL_MEDIA_TOKEN_SECRET"),
 		CallMediaOrigins:     splitCSV(os.Getenv("CALL_MEDIA_ALLOWED_ORIGINS")),
@@ -124,4 +126,13 @@ func splitCSV(v string) []string {
 		}
 	}
 	return out
+}
+
+// autoGainEnabled: ligado por padrão; "0", "false" e "off" desligam.
+func autoGainEnabled(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "0", "false", "off":
+		return false
+	}
+	return true
 }

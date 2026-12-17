@@ -461,11 +461,11 @@ func TestManagerAbortChannelEndsLiveCalls(t *testing.T) {
 	caller.fireIncoming(lc)
 	lc.fireReady()
 
-	m.AbortChannel(context.Background(), "chan-a", "disconnected")
+	m.AbortChannel(context.Background(), "chan-a", "gateway_shutdown")
 
 	ended := pub.typed(call.EventEnded)
-	if len(ended) != 1 || ended[0].Reason != "disconnected" {
-		t.Fatalf("ended = %+v, want one ended with reason disconnected", ended)
+	if len(ended) != 1 || ended[0].Reason != "failed" {
+		t.Fatalf("ended = %+v, want one ended with reason failed", ended)
 	}
 	if _, ok := m.Get("chan-a", "C1"); ok {
 		t.Error("call still registered after AbortChannel")
@@ -483,7 +483,7 @@ func TestManagerEndIsIdempotent(t *testing.T) {
 	lc.fireReady()
 	lc.fireEnd("hangup")
 	lc.fireEnd("hangup")
-	m.AbortChannel(context.Background(), "chan-a", "disconnected")
+	m.AbortChannel(context.Background(), "chan-a", "gateway_shutdown")
 
 	if ended := pub.typed(call.EventEnded); len(ended) != 1 {
 		t.Fatalf("got %d ended events, want exactly 1", len(ended))
