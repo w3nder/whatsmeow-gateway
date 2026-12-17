@@ -10,6 +10,7 @@ import (
 
 	"go.mau.fi/whatsmeow/types"
 
+	"github.com/w3nder/whatsmeow-gateway/internal/audiolevel"
 	"github.com/w3nder/whatsmeow-gateway/internal/avatar"
 	"github.com/w3nder/whatsmeow-gateway/internal/senderid"
 )
@@ -32,6 +33,9 @@ type Options struct {
 	Replier  AutoReplier
 
 	ReplyTimeout time.Duration
+
+	// DisableAutoGain desliga o nivelador da voz do cliente (SIPBRIDGE_AUTOGAIN=0).
+	DisableAutoGain bool
 }
 
 type SIPBridge interface {
@@ -171,12 +175,23 @@ func (m *Manager) track(channelID string, lc LiveCall, direction string, record 
 		StartedAt: m.opts.Now(),
 	}
 
+	t.outbound.meter = &t.opLevel // antes do Play: a leitura roda em outra goroutine
 	if err := lc.Play(t.outbound); err != nil {
 		m.log.Error("call: subscribe outbound audio",
 			"channel_id", channelID, "call_id", t.CallID, "error", err)
 	}
 
+	if !m.opts.DisableAutoGain {
+		t.leveler = audiolevel.NewLeveler(SampleRate)
+	}
+
 	lc.Receive(func(frame []float32) {
+		t.peerIn.Add(frame)
+		if t.leveler != nil {
+			// o quadro de lc.Receive é compartilhado: nivela uma cópia
+			frame = t.leveler.Process(frame)
+		}
+		t.peerOut.Add(frame)
 		if t.Recorder != nil {
 			t.Recorder.WritePeerAudio(frame)
 		}
@@ -373,6 +388,7 @@ func (m *Manager) finish(ctx context.Context, t *Tracked, reason string) {
 		}
 
 		m.publish(evt)
+		m.logLevels(t, reason)
 
 		if t.Handler == HandlerSIP && m.sip != nil {
 			m.sip.Ended(t, reason)
@@ -482,4 +498,20 @@ func (m *Manager) publish(evt Event) {
 	}
 	m.log.Log(context.Background(), level, "call: event published",
 		"channel_id", evt.ChannelID, "call_id", evt.CallID, "type", evt.Type)
+}
+
+// logLevels registra os níveis de áudio no fim da ligação; sem_audio=true
+// quando a voz do cliente não teve sinal (RMS <= -90 dBFS).
+func (m *Manager) logLevels(t *Tracked, reason string) {
+	gain := 0.0
+	if t.leveler != nil {
+		gain = t.leveler.GainDB()
+	}
+	m.log.Info("call: audio levels",
+		"channel_id", t.ChannelID, "call_id", t.CallID, "reason", reason,
+		"peer_in_rms_dbfs", t.peerIn.RMSDBFS(), "peer_in_peak_dbfs", t.peerIn.PeakDBFS(),
+		"peer_out_rms_dbfs", t.peerOut.RMSDBFS(), "peer_out_peak_dbfs", t.peerOut.PeakDBFS(),
+		"op_rms_dbfs", t.opLevel.RMSDBFS(), "op_sem_audio", t.opLevel.Silent(),
+		"autogain", t.leveler != nil, "gain_db", gain,
+		"sem_audio", t.peerIn.Silent())
 }

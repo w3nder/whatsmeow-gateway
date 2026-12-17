@@ -151,8 +151,9 @@ func run(ctx context.Context, cfg config.Config, waLogger waLog.Logger, logger *
 		ShutdownDrainTimeout: cfg.ShutdownDrainTimeout,
 		RpcDrainTimeout:      cfg.RpcDrainTimeout,
 		CallOptions: call.Options{
-			TmpDir: cfg.CallTmpDir,
-			Record: cfg.CallRecord,
+			TmpDir:          cfg.CallTmpDir,
+			Record:          cfg.CallRecord,
+			DisableAutoGain: !cfg.CallAutoGain,
 		},
 		OnCallManager: func(calls *call.Manager) {
 			runMediaServer(ctx, calls, cfg, logger)
