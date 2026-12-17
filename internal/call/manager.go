@@ -359,7 +359,15 @@ func (m *Manager) finish(ctx context.Context, t *Tracked, reason string) {
 		_ = t.outbound.Close()
 
 		evt := m.event(t, EventEnded)
-		evt.Reason = reason
+		normalized, known := NormalizeEndReason(reason, t.Direction, !t.AnsweredAt.IsZero())
+		evt.Reason = normalized
+		if reason != normalized {
+			evt.RawReason = reason
+		}
+		if !known {
+			m.log.Warn("call: unmapped end reason",
+				"channel_id", t.ChannelID, "call_id", t.CallID, "reason", reason)
+		}
 		if !t.AnsweredAt.IsZero() {
 			evt.Duration = int(m.opts.Now().Sub(t.AnsweredAt).Seconds())
 		}
