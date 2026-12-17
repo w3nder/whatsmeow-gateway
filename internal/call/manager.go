@@ -372,6 +372,7 @@ func (m *Manager) finish(ctx context.Context, t *Tracked, reason string) {
 			s.close()
 		}
 		_ = t.outbound.Close()
+		logOperatorAudioStats(m.log, t.CallID, t.outbound.Stats())
 
 		evt := m.event(t, EventEnded)
 		normalized, known := NormalizeEndReason(reason, t.Direction, !t.AnsweredAt.IsZero())
@@ -514,4 +515,18 @@ func (m *Manager) logLevels(t *Tracked, reason string) {
 		"op_rms_dbfs", t.opLevel.RMSDBFS(), "op_sem_audio", t.opLevel.Silent(),
 		"autogain", t.leveler != nil, "gain_db", gain,
 		"sem_audio", t.peerIn.Silent())
+}
+
+func logOperatorAudioStats(log *slog.Logger, callID string, s OperatorAudioStats) {
+	log.Info("call: operator audio stats",
+		"call_id", callID,
+		"frames", s.Frames,
+		"zero_filled", s.ZeroFilled,
+		"muted_frames", s.MutedFrames,
+		"queue_drops", s.QueueDrops,
+		"announcement_drops", s.AnnouncementDrops,
+		"channel_drops", s.ChannelDrops,
+		"max_gap_ms", s.MaxGapMs,
+		"within_limit", s.WithinLimit(),
+	)
 }

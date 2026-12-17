@@ -81,6 +81,7 @@ func (s *Stream) receiveAudio(frame []float32) {
 	select {
 	case s.audio <- frame:
 	default:
+		s.out.countChannelDrop()
 	}
 }
 

@@ -328,13 +328,16 @@ func TestOperatorAudioUnchanged(t *testing.T) {
 	for i := 0; i < len(loud); i += 2 {
 		loud[i], loud[i+1] = 0x00, 0x08 // 0x0800 = 2048: baixo, sem ganho
 	}
-	if err := stream.WriteAudio(loud); err != nil {
-		t.Fatal(err)
+	for i := 0; i < 2; i++ {
+		if err := stream.WriteAudio(loud); err != nil {
+			t.Fatal(err)
+		}
 	}
-	got := readFrame(t, source)
-	for i, v := range got {
-		if v != 0.0625 {
-			t.Fatalf("amostra %d do áudio do atendente = %v, quer 0,0625 (sem ganho)", i, v)
+	for range 2 {
+		for i, v := range readFrame(t, source) {
+			if v != 0.0625 {
+				t.Fatalf("amostra %d do áudio do atendente = %v, quer 0,0625 (sem ganho)", i, v)
+			}
 		}
 	}
 	lc.fireEnd("hangup")
