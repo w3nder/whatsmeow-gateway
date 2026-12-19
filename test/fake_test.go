@@ -444,6 +444,13 @@ func (f *fakeWAClient) UpdateGroupParticipants(ctx context.Context, jid types.JI
 	return out, f.groupErr
 }
 
+func (f *fakeWAClient) LeaveGroup(ctx context.Context, jid types.JID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.groups, jid.String())
+	return nil
+}
+
 func (f *fakeWAClient) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

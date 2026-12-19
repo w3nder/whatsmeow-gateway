@@ -138,6 +138,14 @@ func Joined(ctx context.Context, c GroupClient) ([]Info, error) {
 	return out, nil
 }
 
+func Leave(ctx context.Context, c GroupClient, jid types.JID) error {
+	err := Classify(c.LeaveGroup(ctx, jid))
+	if isOutsideGroup(err) {
+		return nil
+	}
+	return err
+}
+
 func Apply(ctx context.Context, c GroupClient, action string, jid types.JID, params amqp.GroupActionParams, photo []byte, log *slog.Logger) (ActionResult, error) {
 	log = orDiscard(log)
 	var err error
