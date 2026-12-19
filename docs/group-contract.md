@@ -164,6 +164,33 @@ Resposta — lista todos os grupos em que o canal está, cada um no mesmo format
 
 Timeout sugerido: **10 s**.
 
+### `group.leave`
+
+Fila: `rpc.gateway.group.leave`.
+
+Tira o número do canal do grupo no WhatsApp. Se ele já não está no grupo, ou se o grupo não
+existe mais, responde como sucesso: repetir o pedido não dá erro.
+
+Pedido:
+
+```json
+{"tenantId":"t","channelId":"channel-groups","groupJid":"120363422547615282@g.us"}
+```
+
+| Campo | Tipo | Quando |
+|---|---|---|
+| `tenantId` | string | sempre |
+| `channelId` | string | sempre |
+| `groupJid` | string | sempre |
+
+Resposta:
+
+```json
+{"groupJid":"120363422547615282@g.us"}
+```
+
+Timeout sugerido: **15 s**.
+
 ## Comando
 
 | | Exchange | Routing key |

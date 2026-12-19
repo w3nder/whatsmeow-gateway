@@ -22,6 +22,7 @@ const (
 	rpcGroupInviteLink = "group.invite_link"
 	rpcGroupInfo       = "group.info"
 	rpcGroupJoined     = "group.joined"
+	rpcGroupLeave      = "group.leave"
 )
 
 type groupCreateRequest struct {
@@ -65,6 +66,16 @@ type groupInfoResponse struct {
 	CreatedAt        string `json:"createdAt"`
 }
 
+type groupLeaveRequest struct {
+	TenantID  string `json:"tenantId"`
+	ChannelID string `json:"channelId"`
+	GroupJID  string `json:"groupJid"`
+}
+
+type groupLeaveResponse struct {
+	GroupJID string `json:"groupJid"`
+}
+
 type groupJoinedRequest struct {
 	TenantID  string `json:"tenantId"`
 	ChannelID string `json:"channelId"`
@@ -85,6 +96,7 @@ func (g *gateway) registerGroupRpc(ctx context.Context) error {
 		{rpcGroupInviteLink, g.rpcGroupInviteLink},
 		{rpcGroupInfo, g.rpcGroupInfo},
 		{rpcGroupJoined, g.rpcGroupJoined},
+		{rpcGroupLeave, g.rpcGroupLeave},
 	}
 	for _, route := range routes {
 		if err := g.rpc.Handle(ctx, route.operation, route.handler); err != nil {
@@ -229,6 +241,26 @@ func (g *gateway) rpcGroupJoined(ctx context.Context, payload json.RawMessage) (
 		out.Groups = append(out.Groups, infoResponse(info))
 	}
 	return out, nil
+}
+
+func (g *gateway) rpcGroupLeave(ctx context.Context, payload json.RawMessage) (any, error) {
+	req, err := decodeRpc[groupLeaveRequest](payload)
+	if err != nil {
+		return nil, err
+	}
+	jid, err := parseGroupJID(req.GroupJID)
+	if err != nil {
+		return nil, err
+	}
+	client, err := g.groupClient(ctx, req.TenantID, req.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	if err := groups.Leave(ctx, client, jid); err != nil {
+		return nil, err
+	}
+	g.logger.Info("gateway: channel left the group", "channel_id", req.ChannelID, "group_jid", req.GroupJID)
+	return groupLeaveResponse{GroupJID: req.GroupJID}, nil
 }
 
 const (

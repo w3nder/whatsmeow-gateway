@@ -44,6 +44,11 @@ func IsUnavailable(err error) bool {
 	return errors.As(err, &rpcErr) && rpcErr.Code == amqp.RpcCodeUnavailable
 }
 
+func isOutsideGroup(err error) bool {
+	var rpcErr *amqp.RpcError
+	return errors.As(err, &rpcErr) && (rpcErr.Code == amqp.RpcCodeGone || rpcErr.Code == amqp.RpcCodeForbidden)
+}
+
 func isDisconnected(err error) bool {
 	return errors.As(err, new(*whatsmeow.DisconnectedError)) || errors.Is(err, socket.ErrSocketClosed)
 }

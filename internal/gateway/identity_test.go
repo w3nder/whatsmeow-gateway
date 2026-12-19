@@ -103,6 +103,7 @@ func (c *identityClient) SetGroupTopic(context.Context, types.JID, string, strin
 func (c *identityClient) SetGroupPhoto(context.Context, types.JID, []byte) (string, error) {
 	return "", nil
 }
+func (c *identityClient) LeaveGroup(context.Context, types.JID) error { return nil }
 func (c *identityClient) UpdateGroupParticipants(context.Context, types.JID, []types.JID, whatsmeow.ParticipantChange) ([]types.GroupParticipant, error) {
 	return nil, nil
 }

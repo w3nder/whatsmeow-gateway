@@ -13,7 +13,7 @@ import (
 	"github.com/w3nder/whatsmeow-gateway/internal/gateway"
 )
 
-var groupRpcOperations = []string{"group.create", "group.invite_link", "group.info", "group.joined"}
+var groupRpcOperations = []string{"group.create", "group.invite_link", "group.info", "group.joined", "group.leave"}
 
 func setupGroupGateway(t *testing.T, fake *fakeWAClient, channelID string) (conn *rabbitmq.Connection, cancel context.CancelFunc, runErrCh chan error) {
 	t.Helper()
@@ -126,6 +126,15 @@ func TestGroupInviteLinkResetAndInfoAndJoined(t *testing.T) {
 	list := joined["result"].(map[string]any)["groups"].([]any)
 	if len(list) != 1 || list[0].(map[string]any)["groupJid"] != groupJID {
 		t.Fatalf("joined %v", joined)
+	}
+
+	left := probe.call(t, "group.leave", "c5", string(req), 10*time.Second)
+	if left["ok"] != true || left["result"].(map[string]any)["groupJid"] != groupJID {
+		t.Fatalf("leave %v", left)
+	}
+	after := probe.call(t, "group.joined", "c6", `{"tenantId":"t","channelId":"channel-groups"}`, 10*time.Second)
+	if remaining := after["result"].(map[string]any)["groups"].([]any); len(remaining) != 0 {
+		t.Fatalf("the channel must be out of the group: %v", after)
 	}
 }
 

@@ -17,6 +17,7 @@ type GroupClient interface {
 	SetGroupPhoto(ctx context.Context, jid types.JID, jpeg []byte) (string, error)
 	UpdateGroupParticipants(ctx context.Context, jid types.JID, participants []types.JID, change whatsmeow.ParticipantChange) ([]types.GroupParticipant, error)
 	GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error)
+	LeaveGroup(ctx context.Context, jid types.JID) error
 	PNForLID(ctx context.Context, lid types.JID) (types.JID, bool, error)
 	DeviceJID() *types.JID
 	DeviceLID() types.JID
