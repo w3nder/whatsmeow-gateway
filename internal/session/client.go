@@ -65,6 +65,7 @@ type WAClient interface {
 	SetGroupPhoto(ctx context.Context, jid types.JID, jpeg []byte) (string, error)
 	UpdateGroupParticipants(ctx context.Context, jid types.JID, participants []types.JID, change whatsmeow.ParticipantChange) ([]types.GroupParticipant, error)
 	GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error)
+	LeaveGroup(ctx context.Context, jid types.JID) error
 	AddEventHandler(handler func(any) bool) uint32
 	Calls() call.Caller
 	Disconnect()
@@ -322,6 +323,10 @@ func (w *waClient) SetGroupPhoto(ctx context.Context, jid types.JID, jpeg []byte
 
 func (w *waClient) UpdateGroupParticipants(ctx context.Context, jid types.JID, participants []types.JID, change whatsmeow.ParticipantChange) ([]types.GroupParticipant, error) {
 	return w.client.UpdateGroupParticipants(ctx, jid, participants, change)
+}
+
+func (w *waClient) LeaveGroup(ctx context.Context, jid types.JID) error {
+	return w.client.LeaveGroup(ctx, jid)
 }
 
 func (w *waClient) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error) {

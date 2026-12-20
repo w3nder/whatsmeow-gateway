@@ -149,6 +149,10 @@ func (f *recordingClient) UpdateGroupParticipants(ctx context.Context, jid types
 	return nil, nil
 }
 
+func (f *recordingClient) LeaveGroup(ctx context.Context, jid types.JID) error {
+	return nil
+}
+
 func (f *recordingClient) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error) {
 	return nil, nil
 }

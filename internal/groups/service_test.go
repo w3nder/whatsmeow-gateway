@@ -39,6 +39,8 @@ type stubClient struct {
 	bareCreate       bool
 	lidErr           error
 	previousTopicIDs []string
+	left             []types.JID
+	leaveErr         error
 }
 
 func newStub() *stubClient {
@@ -117,6 +119,14 @@ func (s *stubClient) UpdateGroupParticipants(_ context.Context, jid types.JID, p
 		out = append(out, result)
 	}
 	return out, nil
+}
+
+func (s *stubClient) LeaveGroup(_ context.Context, jid types.JID) error {
+	if s.leaveErr != nil {
+		return s.leaveErr
+	}
+	s.left = append(s.left, jid)
+	return nil
 }
 
 func (s *stubClient) DeviceJID() *types.JID { return s.own }
@@ -580,5 +590,21 @@ func TestClassifySplitsPerGroupFailuresFromCommandLevelOnes(t *testing.T) {
 		if !groups.IsUnavailable(groups.Classify(in)) {
 			t.Fatalf("%v concerns the channel or WhatsApp itself and must halt the command", in)
 		}
+	}
+}
+
+func TestLeaveTreatsAGroupTheChannelIsNoLongerInAsLeft(t *testing.T) {
+	jid := types.NewJID("120363000000000001", types.GroupServer)
+	stub := newStub()
+	if err := groups.Leave(context.Background(), stub, jid); err != nil || len(stub.left) != 1 || stub.left[0] != jid {
+		t.Fatalf("left %v err %v", stub.left, err)
+	}
+	for _, outside := range []error{&whatsmeow.IQError{Code: 403, Text: "forbidden"}, &whatsmeow.IQError{Code: 404, Text: "item-not-found"}, whatsmeow.ErrNotInGroup} {
+		if err := groups.Leave(context.Background(), &stubClient{leaveErr: outside}, jid); err != nil {
+			t.Fatalf("%v must count as already left, got %v", outside, err)
+		}
+	}
+	if err := groups.Leave(context.Background(), &stubClient{leaveErr: whatsmeow.ErrNotConnected}, jid); !groups.IsUnavailable(err) {
+		t.Fatalf("a disconnected channel must not count as left, got %v", err)
 	}
 }
