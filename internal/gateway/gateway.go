@@ -458,16 +458,14 @@ func (g *gateway) followPairing(ctx context.Context, cmd amqp.PairCommand, updat
 				}
 			}
 			g.attachCalls(cmd.ChannelID)
-			phone, displayName, picture := g.connectedIdentity(ctx, cmd.ChannelID)
-			if err := g.publisher.PublishChannelStatus(ctx, amqp.ChannelStatusEvent{
-				TenantID:       cmd.TenantID,
-				UserID:         cmd.UserID,
-				ChannelID:      cmd.ChannelID,
-				Status:         "connected",
-				PhoneNumber:    phone,
-				DisplayName:    displayName,
-				ProfilePicture: picture,
-			}); err != nil {
+			event := amqp.ChannelStatusEvent{
+				TenantID:  cmd.TenantID,
+				UserID:    cmd.UserID,
+				ChannelID: cmd.ChannelID,
+				Status:    "connected",
+			}
+			g.fillConnectedIdentity(ctx, cmd.ChannelID, &event)
+			if err := g.publisher.PublishChannelStatus(ctx, event); err != nil {
 				return fmt.Errorf("gateway: publish channel.status connected: %w", err)
 			}
 		case update.QR != "":
@@ -889,20 +887,22 @@ func phoneFromJID(jid *types.JID) string {
 	return jid.User
 }
 
-func (g *gateway) connectedIdentity(ctx context.Context, channelID string) (phone, displayName string, picture *avatar.Picture) {
+func (g *gateway) fillConnectedIdentity(ctx context.Context, channelID string, event *amqp.ChannelStatusEvent) {
 	client, err := g.waClientFor(channelID)
 	if err != nil {
 		g.logger.Warn("gateway: resolve client for connected identity", "channel_id", channelID, "error", err)
-		return "", "", nil
+		return
 	}
 
 	jid := client.DeviceJID()
-	phone = phoneFromJID(jid)
-	displayName = client.DisplayName()
-	if jid != nil {
-		picture = g.channelAvatars(channelID).For(ctx, *jid)
+	event.PhoneNumber = phoneFromJID(jid)
+	if lid := client.DeviceLID(); !lid.IsEmpty() {
+		event.LID = lid.ToNonAD().String()
 	}
-	return phone, displayName, picture
+	event.DisplayName = client.DisplayName()
+	if jid != nil {
+		event.ProfilePicture = g.channelAvatars(channelID).For(ctx, *jid)
+	}
 }
 
 func (g *gateway) publishChannelStatus(channelID, status, reason string) {
@@ -918,7 +918,7 @@ func (g *gateway) publishChannelStatus(channelID, status, reason string) {
 		Reason:    reason,
 	}
 	if status == "connected" {
-		event.PhoneNumber, event.DisplayName, event.ProfilePicture = g.connectedIdentity(g.workCtx, channelID)
+		g.fillConnectedIdentity(g.workCtx, channelID, &event)
 	}
 	if err := g.publisher.PublishChannelStatus(g.workCtx, event); err != nil {
 		g.logger.Error("gateway: publish channel.status", "channel_id", channelID, "status", status, "error", err)

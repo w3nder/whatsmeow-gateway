@@ -28,6 +28,7 @@ type ChannelStatusEvent struct {
 	Status         string          `json:"status"`
 	Reason         string          `json:"reason,omitempty"`
 	PhoneNumber    string          `json:"phoneNumber,omitempty"`
+	LID            string          `json:"lid,omitempty"`
 	DisplayName    string          `json:"displayName,omitempty"`
 	ProfilePicture *avatar.Picture `json:"profilePicture,omitempty"`
 }
