@@ -64,6 +64,7 @@ type groupInfoResponse struct {
 	Announce         bool   `json:"announce"`
 	ParticipantCount int    `json:"participantCount"`
 	CreatedAt        string `json:"createdAt"`
+	IsAdmin          *bool  `json:"isAdmin,omitempty"`
 }
 
 type groupLeaveRequest struct {
@@ -428,5 +429,6 @@ func infoResponse(info groups.Info) groupInfoResponse {
 		Announce:         info.Announce,
 		ParticipantCount: info.ParticipantCount,
 		CreatedAt:        info.CreatedAt.Format(time.RFC3339),
+		IsAdmin:          info.IsAdmin,
 	}
 }

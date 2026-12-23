@@ -44,6 +44,7 @@ type Info struct {
 	Announce         bool
 	ParticipantCount int
 	CreatedAt        time.Time
+	IsAdmin          *bool
 }
 
 type ActionResult struct {
@@ -123,7 +124,7 @@ func Describe(ctx context.Context, c GroupClient, jid types.JID) (Info, error) {
 	if err != nil {
 		return Info{}, Classify(err)
 	}
-	return infoOf(info), nil
+	return infoOf(info, selfOf(c)), nil
 }
 
 func Joined(ctx context.Context, c GroupClient) ([]Info, error) {
@@ -131,9 +132,10 @@ func Joined(ctx context.Context, c GroupClient) ([]Info, error) {
 	if err != nil {
 		return nil, Classify(err)
 	}
+	self := selfOf(c)
 	out := make([]Info, 0, len(list))
 	for _, info := range list {
-		out = append(out, infoOf(info))
+		out = append(out, infoOf(info, self))
 	}
 	return out, nil
 }
@@ -335,14 +337,25 @@ func setPhotoFromURL(ctx context.Context, c GroupClient, fetch Fetch, jid types.
 	return err
 }
 
-func infoOf(info *types.GroupInfo) Info {
+func infoOf(info *types.GroupInfo, self selfIdentity) Info {
 	return Info{
 		GroupJID:         info.JID.String(),
 		Name:             info.Name,
 		Announce:         info.IsAnnounce,
 		ParticipantCount: participantCount(info),
 		CreatedAt:        createdAt(info),
+		IsAdmin:          self.adminOf(info),
 	}
+}
+
+func (s selfIdentity) adminOf(info *types.GroupInfo) *bool {
+	for _, p := range info.Participants {
+		if s.is(p) {
+			admin := p.IsAdmin || p.IsSuperAdmin
+			return &admin
+		}
+	}
+	return nil
 }
 
 func participantCount(info *types.GroupInfo) int {

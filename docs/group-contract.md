@@ -135,8 +135,12 @@ Pedido:
 Resposta:
 
 ```json
-{"groupJid":"120363422547615282@g.us","name":"G","announce":false,"participantCount":1,"createdAt":"2026-09-24T12:00:00Z"}
+{"groupJid":"120363422547615282@g.us","name":"G","announce":false,"participantCount":1,"createdAt":"2026-09-24T12:00:00Z","isAdmin":true}
 ```
+
+`isAdmin` diz se o número do canal é administrador (ou criador) do grupo. O campo não vem
+quando o WhatsApp não lista o canal entre os participantes: ausente é "não se sabe", nunca
+"não é".
 
 Timeout sugerido: **10 s**.
 
@@ -159,7 +163,7 @@ Resposta — lista todos os grupos em que o canal está, cada um no mesmo format
 `group.info`:
 
 ```json
-{"groups":[{"groupJid":"120363422547615282@g.us","name":"G","announce":false,"participantCount":1,"createdAt":"2026-09-24T12:00:00Z"}]}
+{"groups":[{"groupJid":"120363422547615282@g.us","name":"G","announce":false,"participantCount":1,"createdAt":"2026-09-24T12:00:00Z","isAdmin":false}]}
 ```
 
 Timeout sugerido: **10 s**.
