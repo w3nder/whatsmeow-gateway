@@ -169,7 +169,7 @@ func Apply(ctx context.Context, c GroupClient, action string, jid types.JID, par
 		}
 		_, err = c.SetGroupPhoto(ctx, jid, photo)
 	case ActionRemoveParticipants:
-		return removeParticipants(ctx, c, jid, params.Phones, log)
+		return removeParticipants(ctx, c, jid, params, log)
 	default:
 		return ActionResult{}, amqp.RpcInvalidRequest(fmt.Sprintf("unknown action %q", action))
 	}
@@ -193,19 +193,27 @@ func setDescription(ctx context.Context, c GroupClient, jid types.JID, descripti
 	return ActionResult{}, nil
 }
 
-func removeParticipants(ctx context.Context, c GroupClient, jid types.JID, phones []string, log *slog.Logger) (ActionResult, error) {
+func removeParticipants(ctx context.Context, c GroupClient, jid types.JID, params amqp.GroupActionParams, log *slog.Logger) (ActionResult, error) {
 	info, err := c.GetGroupInfo(ctx, jid)
 	if err != nil {
 		return ActionResult{}, Classify(err)
 	}
-	wanted := wantedPhones(phones)
+	phones := wantedPhones(params.Phones)
+	members := wantedMembers(params.MemberJIDs)
 	self := selfOf(c)
-	targets := make([]types.JID, 0, len(phones))
+	targets := make([]types.JID, 0, len(params.Phones)+len(params.MemberJIDs))
 	for _, p := range info.Participants {
 		if self.is(p) {
 			continue
 		}
-		if _, match := wanted[phoneOf(ctx, c, jid, p, log)]; match {
+		if members.has(p) {
+			targets = append(targets, p.JID)
+			continue
+		}
+		if len(phones) == 0 {
+			continue
+		}
+		if _, match := phones[phoneOf(ctx, c, jid, p, log)]; match {
 			targets = append(targets, p.JID)
 		}
 	}
@@ -222,6 +230,28 @@ func removeParticipants(ctx context.Context, c GroupClient, jid types.JID, phone
 		}
 	}
 	return ActionResult{Removed: &removed}, nil
+}
+
+type memberSet map[string]struct{}
+
+func wantedMembers(jids []string) memberSet {
+	wanted := make(memberSet, len(jids))
+	for _, jid := range jids {
+		wanted[jid] = struct{}{}
+	}
+	return wanted
+}
+
+func (s memberSet) has(p types.GroupParticipant) bool {
+	for _, jid := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
+		if jid.IsEmpty() {
+			continue
+		}
+		if _, match := s[jid.ToNonAD().String()]; match {
+			return true
+		}
+	}
+	return false
 }
 
 func wantedPhones(phones []string) map[string]struct{} {

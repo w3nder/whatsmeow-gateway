@@ -327,6 +327,27 @@ func TestApplyRemoveParticipantsResolvesPhonesAgainstTheGroup(t *testing.T) {
 	}
 }
 
+func TestApplyRemoveParticipantsRemovesByJIDWhoHidesThePhone(t *testing.T) {
+	stub := newStub()
+	own := types.NewJID("5511999887766", types.DefaultUserServer)
+	stub.own = &own
+	jid := types.NewJID("120363000000000009", types.GroupServer)
+	hidden := types.NewJID("2002125877314", types.HiddenUserServer)
+	stub.info[jid.String()] = &types.GroupInfo{JID: jid, Participants: []types.GroupParticipant{
+		{JID: own},
+		{JID: hidden, LID: hidden},
+		{JID: types.NewJID("2002125877315", types.HiddenUserServer), LID: types.NewJID("2002125877315", types.HiddenUserServer)},
+	}}
+
+	res, err := groups.Apply(context.Background(), stub, groups.ActionRemoveParticipants, jid, amqp.GroupActionParams{MemberJIDs: []string{hidden.String(), own.String(), "999@lid"}}, nil, slog.Default())
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := stub.removed[jid.String()]; len(got) != 1 || got[0] != hidden || res.Removed == nil || *res.Removed != 1 {
+		t.Fatalf("want only the hidden member removed, got %v", got)
+	}
+}
+
 func TestApplyRemoveParticipantsResolvesLIDOnlyParticipantThroughPNForLID(t *testing.T) {
 	stub := newStub()
 	jid := types.NewJID("120363000000000009", types.GroupServer)

@@ -166,6 +166,7 @@ type HistoryDone struct {
 
 type GroupActionParams struct {
 	Phones      []string `json:"phones,omitempty"`
+	MemberJIDs  []string `json:"memberJids,omitempty"`
 	Name        string   `json:"name,omitempty"`
 	Description string   `json:"description,omitempty"`
 	PhotoURL    string   `json:"photoUrl,omitempty"`

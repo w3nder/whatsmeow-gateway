@@ -527,6 +527,17 @@ func TestBuildOutboundRevokeCallsBuildRevoke(t *testing.T) {
 	}
 }
 
+func TestBuildOutboundRevokeOfAnotherMemberNamesTheAuthor(t *testing.T) {
+	cmd := amqp.GatewaySendCommand{To: "120363000000000000@g.us", Kind: "revoke", TargetProviderMessageID: "3EB0GRP", TargetParticipantJID: "2002125877314@lid"}
+	to, msg, _, err := mapper.BuildOutbound(context.Background(), stubUploader{}, cmd, stubFetch(nil, nil))
+	if err != nil {
+		t.Fatalf("BuildOutbound: %v", err)
+	}
+	if to.String() != "120363000000000000@g.us" || msg.GetConversation() != "REVOKE|120363000000000000@g.us|sender=2002125877314@lid|3EB0GRP" {
+		t.Fatalf("expected the author named in the revoke, got to=%v msg=%q", to, msg.GetConversation())
+	}
+}
+
 func TestBuildOutboundReactionToOwnMessageUsesEmptySender(t *testing.T) {
 	cmd := amqp.GatewaySendCommand{To: "5511999@s.whatsapp.net", Kind: "reaction", TargetProviderMessageID: "3EB0OWN", TargetFromMe: true, Emoji: "👍"}
 	_, msg, _, err := mapper.BuildOutbound(context.Background(), stubUploader{}, cmd, stubFetch(nil, nil))

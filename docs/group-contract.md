@@ -382,7 +382,7 @@ na reinjeção, e a falha dele agora só marca o grupo.
 |---|---|---|
 | `lock` | — | Liga "somente admin envia mensagem" (`announce`) |
 | `unlock` | — | Desliga "somente admin envia mensagem" |
-| `remove_participants` | `phones` (obrigatório) | Remove os números listados; participantes não encontrados no grupo são ignorados, sem erro; o próprio número do canal nunca é removido |
+| `remove_participants` | `phones` e/ou `memberJids` | Remove os números e os JIDs listados (`memberJids` serve para quem esconde o telefone); participantes não encontrados no grupo são ignorados, sem erro; o próprio número do canal nunca é removido |
 | `set_name` | `name` (obrigatório) | Renomeia o grupo; `invalid_request` se vazio |
 | `set_description` | `description` | Define o tópico do grupo (aceita string vazia, que limpa o tópico). Faz um `GetGroupInfo` por grupo antes de alterar, para mandar o id do tópico atual como anterior; se o tópico já é o pedido, não reenvia |
 | `set_photo` | `photoUrl` (obrigatório) | Baixa a imagem, aplica a orientação EXIF (foto de celular não sai deitada), recorta o quadrado central (a foto de grupo do WhatsApp é quadrada), reduz para no máximo **640×640**, pinta transparência de branco e recodifica em JPEG; um JPEG já quadrado, de até 640 px e sem rotação vai intacto. No máximo duas conversões rodam ao mesmo tempo no processo. `invalid_request` se a URL não vier, a imagem não decodificar ou passar de 16 megapixels |
@@ -390,7 +390,9 @@ na reinjeção, e a falha dele agora só marca o grupo.
 `phones` aceita o número com ou sem `+`; a correspondência tenta o `phoneNumber` do
 participante, o `user` do JID e, quando o participante só tem LID, resolve o PN antes de
 comparar. Número brasileiro (`55` com 12 ou 13 dígitos) casa também com a forma irmã do
-nono dígito: `551188887777` encontra `5511988887777` e vice-versa.
+nono dígito: `551188887777` encontra `5511988887777` e vice-versa. `memberJids` casa com
+o JID, o LID ou o JID de telefone do participante, exatamente como vieram em
+`group.members`.
 
 ## Eventos
 
