@@ -1,6 +1,6 @@
 # Contrato de grupos — RPC, comando e eventos
 
-O gateway expõe três formas de falar sobre grupos de WhatsApp: quatro operações **RPC**
+O gateway expõe três formas de falar sobre grupos de WhatsApp: sete operações **RPC**
 (pedir/responder, para o backend consultar ou criar um grupo na hora), um **comando**
 assíncrono para ações em lote sobre grupos já existentes, e dois **eventos** publicados
 quando o estado de um grupo muda. Os três reaproveitam os mesmos tipos e a mesma
@@ -15,7 +15,7 @@ backend ──comando (whatsapp.gateway.group.v1)──▶ gateway ──▶ Wha
 
 ## RPC
 
-As quatro operações usam o transporte RPC genérico do gateway: fila
+As sete operações usam o transporte RPC genérico do gateway: fila
 `rpc.gateway.<operação>` (quorum), o pedido chega no corpo da mensagem, a resposta volta
 por `replyTo`/`correlationId` como `{"ok":true,"result":...}` ou
 `{"ok":false,"error":{"code":...,"message":...}}`.
@@ -47,6 +47,7 @@ de comandos (ver "Desligamento e prazo do container" abaixo).
 | `not_found` | O canal não tem sessão pareada nesta instância — só isso; nunca descreve um grupo |
 | `gone` | O grupo não existe mais (IQ 404 ou 410); mensagem fixa `group not found (404)` / `group not found (410)`. Permanente para aquele grupo — tentar de novo não adianta |
 | `forbidden` | O WhatsApp recusou o canal naquele grupo (IQ 401 ou 403: canal fora do grupo ou sem ser admin — um grupo suspenso também responde 401 a algumas ações); mensagem fixa `not an admin of the group (401)` / `not an admin of the group (403)`. Permanente para aquele grupo — tentar de novo não adianta |
+| `member_gone` | A pessoa não está mais no grupo; só em `group.set_admin` |
 | `unavailable` | O canal está pareado mas não está conectado agora, o WhatsApp respondeu com limite de taxa (429), erro de servidor (5xx) ou não respondeu no prazo, ou a instância está desligando (ela não reabre o canal nesse momento) — transitório, vale tentar de novo depois |
 | `locked` | O grupo está suspenso/bloqueado pelo WhatsApp (IQ 423); mensagem fixa `group is locked (423)`. Permanente para aquele grupo — tentar de novo não adianta |
 | `bad_gateway` | O WhatsApp recusou o pedido por um motivo daquele grupo que não tem código próprio (ex.: pedido inválido — IQ 400, 406 e demais códigos abaixo de 500 que não sejam 401, 403, 404, 410, 423 nem 429) |
@@ -194,6 +195,56 @@ Resposta:
 ```
 
 Timeout sugerido: **15 s**.
+
+### `group.members`
+
+Fila: `rpc.gateway.group.members`.
+
+Lista todas as pessoas do grupo, inclusive quem nunca escreveu. O pedido é igual ao de
+`group.info`.
+
+Resposta:
+
+```json
+{"members":[{"jid":"2002125877314@lid","lid":"2002125877314@lid","phone":"5511999887766","admin":true,"self":false}]}
+```
+
+| Campo | Tipo | Quando |
+|---|---|---|
+| `jid` | string | sempre — é o que vai em `memberJid` e em `mentions` |
+| `lid` | string | quando a pessoa tem LID |
+| `phone` | string | quando o número é visível; ausente é "número oculto" |
+| `admin` | bool | sempre — administrador ou criador |
+| `self` | bool | sempre — `true` no número do próprio canal |
+
+Timeout sugerido: **15 s**.
+
+### `group.set_admin`
+
+Fila: `rpc.gateway.group.set_admin`.
+
+Promove (`admin: true`) ou rebaixa (`admin: false`) uma pessoa. Só funciona com o canal
+administrador do grupo.
+
+```json
+{"tenantId":"t","channelId":"channel-groups","groupJid":"120363422547615282@g.us","memberJid":"2002125877314@lid","admin":true}
+```
+
+Resposta: `{"memberJid":"2002125877314@lid","admin":true}`.
+
+Erros próprios: `forbidden` (o canal não é administrador, ou o WhatsApp recusou, como ao
+rebaixar o criador), `member_gone` (a pessoa saiu) e `invalid_request` (`memberJid` que não
+é de pessoa, ou é o próprio canal).
+
+Timeout sugerido: **15 s**.
+
+## Mencionar todos
+
+`GatewaySendCommand.mentionAll: true` num envio para grupo faz o gateway buscar os
+participantes na hora do envio e mencionar todos, menos o próprio canal. A lista não passa
+pela fila e vale para texto e mídia. Substitui `mentions`. Falha ao buscar, ou grupo com
+mais de **1024** pessoas, devolve `failed` com `gateway_send_error`: a mensagem não sai sem
+as menções.
 
 ## Comando
 

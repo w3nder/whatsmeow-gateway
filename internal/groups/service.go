@@ -205,7 +205,7 @@ func removeParticipants(ctx context.Context, c GroupClient, jid types.JID, phone
 		if self.is(p) {
 			continue
 		}
-		if matchesPhone(ctx, c, jid, p, wanted, log) {
+		if _, match := wanted[phoneOf(ctx, c, jid, p, log)]; match {
 			targets = append(targets, p.JID)
 		}
 	}
@@ -224,35 +224,13 @@ func removeParticipants(ctx context.Context, c GroupClient, jid types.JID, phone
 	return ActionResult{Removed: &removed}, nil
 }
 
-func matchesPhone(ctx context.Context, c GroupClient, group types.JID, p types.GroupParticipant, wanted map[string]struct{}, log *slog.Logger) bool {
-	if _, ok := wanted[p.PhoneNumber.User]; ok && p.PhoneNumber.User != "" {
-		return true
-	}
-	if p.JID.Server == types.DefaultUserServer {
-		if _, ok := wanted[p.JID.User]; ok {
-			return true
-		}
-	}
-	if p.PhoneNumber.User != "" || p.LID.User == "" {
-		return false
-	}
-	resolved, ok, err := c.PNForLID(ctx, p.LID)
-	if err != nil {
-		log.Warn("groups: resolve phone of a lid participant to remove", "group_jid", group.String(), "lid", p.LID.String(), "error", err)
-		return false
-	}
-	if !ok {
-		log.Debug("groups: lid participant has no known phone", "group_jid", group.String(), "lid", p.LID.String())
-		return false
-	}
-	_, match := wanted[resolved.User]
-	return match
-}
-
 func wantedPhones(phones []string) map[string]struct{} {
 	wanted := make(map[string]struct{}, len(phones)*2)
 	for _, phone := range phones {
 		number := strings.TrimLeft(phone, "+")
+		if number == "" {
+			continue
+		}
 		wanted[number] = struct{}{}
 		if sibling, ok := brazilianSibling(number); ok {
 			wanted[sibling] = struct{}{}

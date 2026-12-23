@@ -13,7 +13,7 @@ import (
 	"github.com/w3nder/whatsmeow-gateway/internal/gateway"
 )
 
-var groupRpcOperations = []string{"group.create", "group.invite_link", "group.info", "group.joined", "group.leave"}
+var groupRpcOperations = []string{"group.create", "group.invite_link", "group.info", "group.joined", "group.leave", "group.members", "group.set_admin"}
 
 func setupGroupGateway(t *testing.T, fake *fakeWAClient, channelID string) (conn *rabbitmq.Connection, cancel context.CancelFunc, runErrCh chan error) {
 	t.Helper()
@@ -195,5 +195,39 @@ func TestGroupInfoOnALockedGroupIsLocked(t *testing.T) {
 	errBody, _ := reply["error"].(map[string]any)
 	if reply["ok"] != false || errBody["code"] != "locked" || errBody["message"] != "group is locked (423)" {
 		t.Fatalf("locked group → %v", reply)
+	}
+}
+
+func TestGroupMembersAndSetAdminRpc(t *testing.T) {
+	fake := newFakeWAClient()
+	fake.markPaired()
+	conn, cancel, runErrCh := setupGroupGateway(t, fake, "channel-groups")
+	defer shutdownStatusRoundtripGateway(t, cancel, runErrCh)
+
+	probe := newRpcProbe(t, conn)
+	created := probe.call(t, "group.create", "c1", `{"tenantId":"t","channelId":"channel-groups","name":"G"}`, 10*time.Second)
+	groupJID := created["result"].(map[string]any)["groupJid"].(string)
+
+	req, _ := json.Marshal(map[string]any{"tenantId": "t", "channelId": "channel-groups", "groupJid": groupJID, "memberJid": "77@lid", "admin": true})
+	members := probe.call(t, "group.members", "c2", string(req), 10*time.Second)
+	list := members["result"].(map[string]any)["members"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["phone"] != "15550000000" || list[0].(map[string]any)["admin"] != true {
+		t.Fatalf("members %v", members)
+	}
+
+	promoted := probe.call(t, "group.set_admin", "c3", string(req), 10*time.Second)
+	if promoted["ok"] != true || promoted["result"].(map[string]any)["memberJid"] != "77@lid" {
+		t.Fatalf("set_admin %v", promoted)
+	}
+	fake.mu.Lock()
+	if len(fake.participantCalls) != 1 || fake.participantCalls[0].change != whatsmeow.ParticipantChangePromote {
+		t.Errorf("participant calls %+v", fake.participantCalls)
+	}
+	fake.mu.Unlock()
+
+	invalid, _ := json.Marshal(map[string]any{"tenantId": "t", "channelId": "channel-groups", "groupJid": groupJID, "memberJid": groupJID, "admin": true})
+	refused := probe.call(t, "group.set_admin", "c4", string(invalid), 10*time.Second)
+	if refused["ok"] != false || refused["error"].(map[string]any)["code"] != "invalid_request" {
+		t.Fatalf("a group is not a member: %v", refused)
 	}
 }

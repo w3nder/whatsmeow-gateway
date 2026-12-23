@@ -74,6 +74,7 @@ type GatewaySendCommand struct {
 	Contacts                []ContactPayload    `json:"contacts,omitempty"`
 	ReplyTo                 *ReplyToPayload     `json:"replyTo,omitempty"`
 	Mentions                []string            `json:"mentions,omitempty"`
+	MentionAll              bool                `json:"mentionAll,omitempty"`
 	Interactive             *InteractivePayload `json:"interactive,omitempty"`
 }
 

@@ -2,6 +2,7 @@ package groups_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,6 +37,8 @@ type stubClient struct {
 	own              *types.JID
 	ownLID           types.JID
 	refused          map[string]bool
+	refusedCode      int
+	changes          []whatsmeow.ParticipantChange
 	bareCreate       bool
 	lidErr           error
 	previousTopicIDs []string
@@ -109,12 +112,13 @@ func (s *stubClient) SetGroupPhoto(_ context.Context, jid types.JID, jpeg []byte
 }
 
 func (s *stubClient) UpdateGroupParticipants(_ context.Context, jid types.JID, participants []types.JID, change whatsmeow.ParticipantChange) ([]types.GroupParticipant, error) {
+	s.changes = append(s.changes, change)
 	s.removed[jid.String()] = append(s.removed[jid.String()], participants...)
 	out := make([]types.GroupParticipant, 0, len(participants))
 	for _, p := range participants {
 		result := types.GroupParticipant{JID: p}
 		if s.refused[p.User] {
-			result.Error = 403
+			result.Error = cmp.Or(s.refusedCode, 403)
 		}
 		out = append(out, result)
 	}

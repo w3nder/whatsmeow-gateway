@@ -23,6 +23,8 @@ const (
 	rpcGroupInfo       = "group.info"
 	rpcGroupJoined     = "group.joined"
 	rpcGroupLeave      = "group.leave"
+	rpcGroupMembers    = "group.members"
+	rpcGroupSetAdmin   = "group.set_admin"
 )
 
 type groupCreateRequest struct {
@@ -77,6 +79,37 @@ type groupLeaveResponse struct {
 	GroupJID string `json:"groupJid"`
 }
 
+type groupMembersRequest struct {
+	TenantID  string `json:"tenantId"`
+	ChannelID string `json:"channelId"`
+	GroupJID  string `json:"groupJid"`
+}
+
+type groupMemberResponse struct {
+	JID   string `json:"jid"`
+	LID   string `json:"lid,omitempty"`
+	Phone string `json:"phone,omitempty"`
+	Admin bool   `json:"admin"`
+	Self  bool   `json:"self"`
+}
+
+type groupMembersResponse struct {
+	Members []groupMemberResponse `json:"members"`
+}
+
+type groupSetAdminRequest struct {
+	TenantID  string `json:"tenantId"`
+	ChannelID string `json:"channelId"`
+	GroupJID  string `json:"groupJid"`
+	MemberJID string `json:"memberJid"`
+	Admin     bool   `json:"admin"`
+}
+
+type groupSetAdminResponse struct {
+	MemberJID string `json:"memberJid"`
+	Admin     bool   `json:"admin"`
+}
+
 type groupJoinedRequest struct {
 	TenantID  string `json:"tenantId"`
 	ChannelID string `json:"channelId"`
@@ -98,6 +131,8 @@ func (g *gateway) registerGroupRpc(ctx context.Context) error {
 		{rpcGroupInfo, g.rpcGroupInfo},
 		{rpcGroupJoined, g.rpcGroupJoined},
 		{rpcGroupLeave, g.rpcGroupLeave},
+		{rpcGroupMembers, g.rpcGroupMembers},
+		{rpcGroupSetAdmin, g.rpcGroupSetAdmin},
 	}
 	for _, route := range routes {
 		if err := g.rpc.Handle(ctx, route.operation, route.handler); err != nil {
@@ -262,6 +297,62 @@ func (g *gateway) rpcGroupLeave(ctx context.Context, payload json.RawMessage) (a
 	}
 	g.logger.Info("gateway: channel left the group", "channel_id", req.ChannelID, "group_jid", req.GroupJID)
 	return groupLeaveResponse{GroupJID: req.GroupJID}, nil
+}
+
+func (g *gateway) rpcGroupMembers(ctx context.Context, payload json.RawMessage) (any, error) {
+	req, err := decodeRpc[groupMembersRequest](payload)
+	if err != nil {
+		return nil, err
+	}
+	jid, err := parseGroupJID(req.GroupJID)
+	if err != nil {
+		return nil, err
+	}
+	client, err := g.groupClient(ctx, req.TenantID, req.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	members, err := groups.Members(ctx, client, jid, g.logger)
+	if err != nil {
+		return nil, err
+	}
+	out := groupMembersResponse{Members: make([]groupMemberResponse, 0, len(members))}
+	for _, m := range members {
+		out.Members = append(out.Members, groupMemberResponse(m))
+	}
+	return out, nil
+}
+
+func (g *gateway) rpcGroupSetAdmin(ctx context.Context, payload json.RawMessage) (any, error) {
+	req, err := decodeRpc[groupSetAdminRequest](payload)
+	if err != nil {
+		return nil, err
+	}
+	jid, err := parseGroupJID(req.GroupJID)
+	if err != nil {
+		return nil, err
+	}
+	member, err := parseMemberJID(req.MemberJID)
+	if err != nil {
+		return nil, err
+	}
+	client, err := g.groupClient(ctx, req.TenantID, req.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	if err := groups.SetAdmin(ctx, client, jid, member, req.Admin); err != nil {
+		return nil, err
+	}
+	g.logger.Info("gateway: group member admin role changed", "channel_id", req.ChannelID, "group_jid", req.GroupJID, "admin", req.Admin)
+	return groupSetAdminResponse{MemberJID: req.MemberJID, Admin: req.Admin}, nil
+}
+
+func parseMemberJID(raw string) (types.JID, error) {
+	jid, err := types.ParseJID(raw)
+	if err != nil || jid.User == "" || (jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer) {
+		return types.JID{}, amqp.RpcInvalidRequest(fmt.Sprintf("memberJid %q is not a person", raw))
+	}
+	return jid, nil
 }
 
 const (
