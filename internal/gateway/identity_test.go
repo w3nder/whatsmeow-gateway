@@ -17,6 +17,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 
+	"github.com/w3nder/whatsmeow-gateway/internal/amqp"
 	"github.com/w3nder/whatsmeow-gateway/internal/avatar"
 	"github.com/w3nder/whatsmeow-gateway/internal/call"
 	"github.com/w3nder/whatsmeow-gateway/internal/session"
@@ -24,6 +25,7 @@ import (
 
 type identityClient struct {
 	jid         *types.JID
+	lid         types.JID
 	displayName string
 	photoInfo   *types.ProfilePictureInfo
 	photoErr    error
@@ -39,7 +41,7 @@ func (c *identityClient) IsLoggedIn() bool                     { return true }
 func (c *identityClient) IsConnected() bool                    { return true }
 func (c *identityClient) WaitForConnection(time.Duration) bool { return true }
 func (c *identityClient) DeviceJID() *types.JID                { return c.jid }
-func (c *identityClient) DeviceLID() types.JID                 { return types.EmptyJID }
+func (c *identityClient) DeviceLID() types.JID                 { return c.lid }
 func (c *identityClient) DisplayName() string                  { return c.displayName }
 func (c *identityClient) SendMessage(context.Context, types.JID, *waE2E.Message, types.MessageID, []waBinary.Node) (whatsmeow.SendResponse, error) {
 	return whatsmeow.SendResponse{}, nil
@@ -188,7 +190,9 @@ func TestConnectedIdentityCarriesNamePhoneAndPhotoKey(t *testing.T) {
 		return []byte("photo-bytes"), nil
 	}, client)
 
-	phone, displayName, picture := g.connectedIdentity(context.Background(), "channel-1")
+	var event amqp.ChannelStatusEvent
+	g.fillConnectedIdentity(context.Background(), "channel-1", &event)
+	phone, displayName, picture := event.PhoneNumber, event.DisplayName, event.ProfilePicture
 
 	if phone != "5511999990000" {
 		t.Errorf("phone = %q, want 5511999990000", phone)
@@ -216,7 +220,9 @@ func TestConnectedIdentityWithNoPhotoStillCarriesNameAndPhone(t *testing.T) {
 		return nil, nil
 	}, client)
 
-	phone, displayName, picture := g.connectedIdentity(context.Background(), "channel-1")
+	var event amqp.ChannelStatusEvent
+	g.fillConnectedIdentity(context.Background(), "channel-1", &event)
+	phone, displayName, picture := event.PhoneNumber, event.DisplayName, event.ProfilePicture
 
 	if phone != "5511988887777" {
 		t.Errorf("phone = %q, want 5511988887777", phone)
@@ -242,7 +248,9 @@ func TestConnectedIdentityPhotoLookupFailureDoesNotBlock(t *testing.T) {
 	}, client)
 
 	start := time.Now()
-	phone, displayName, picture := g.connectedIdentity(context.Background(), "channel-1")
+	var event amqp.ChannelStatusEvent
+	g.fillConnectedIdentity(context.Background(), "channel-1", &event)
+	phone, displayName, picture := event.PhoneNumber, event.DisplayName, event.ProfilePicture
 	elapsed := time.Since(start)
 
 	if phone != "5511977776666" || displayName != "Falha De Foto Ltda" {
@@ -252,6 +260,41 @@ func TestConnectedIdentityPhotoLookupFailureDoesNotBlock(t *testing.T) {
 		t.Errorf("picture = %+v, want nil when the photo lookup failed", picture)
 	}
 	if elapsed > time.Second {
-		t.Errorf("connectedIdentity took %s for a lookup that fails immediately -- it must not add delay of its own", elapsed)
+		t.Errorf("fillConnectedIdentity took %s for a lookup that fails immediately -- it must not add delay of its own", elapsed)
+	}
+}
+
+func TestConnectedIdentityCarriesTheChannelOwnLIDWithoutTheDevice(t *testing.T) {
+	jid := types.NewJID("5511966665555", types.DefaultUserServer)
+	client := &identityClient{
+		jid:         &jid,
+		lid:         types.JID{User: "204857362541", Server: types.HiddenUserServer, Device: 7},
+		displayName: "Loja Com LID",
+		photoErr:    whatsmeow.ErrProfilePictureNotSet,
+	}
+	g := newIdentityGateway(t, &identityStore{}, func(context.Context, string) ([]byte, error) {
+		return nil, nil
+	}, client)
+
+	var event amqp.ChannelStatusEvent
+	g.fillConnectedIdentity(context.Background(), "channel-1", &event)
+
+	if event.LID != "204857362541@lid" {
+		t.Errorf("lid = %q, want 204857362541@lid so a participant event that names the channel only by LID can be matched", event.LID)
+	}
+}
+
+func TestConnectedIdentityWithoutKnownLIDLeavesItEmpty(t *testing.T) {
+	jid := types.NewJID("5511955554444", types.DefaultUserServer)
+	client := &identityClient{jid: &jid, displayName: "Sem LID", photoErr: whatsmeow.ErrProfilePictureNotSet}
+	g := newIdentityGateway(t, &identityStore{}, func(context.Context, string) ([]byte, error) {
+		return nil, nil
+	}, client)
+
+	var event amqp.ChannelStatusEvent
+	g.fillConnectedIdentity(context.Background(), "channel-1", &event)
+
+	if event.LID != "" || event.PhoneNumber != "5511955554444" {
+		t.Errorf("event = %+v, want the phone and no lid", event)
 	}
 }
