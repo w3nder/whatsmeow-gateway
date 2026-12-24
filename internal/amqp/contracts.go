@@ -74,6 +74,7 @@ type GatewaySendCommand struct {
 	Contacts                []ContactPayload    `json:"contacts,omitempty"`
 	ReplyTo                 *ReplyToPayload     `json:"replyTo,omitempty"`
 	Mentions                []string            `json:"mentions,omitempty"`
+	MentionAll              bool                `json:"mentionAll,omitempty"`
 	Interactive             *InteractivePayload `json:"interactive,omitempty"`
 }
 
@@ -165,6 +166,7 @@ type HistoryDone struct {
 
 type GroupActionParams struct {
 	Phones      []string `json:"phones,omitempty"`
+	MemberJIDs  []string `json:"memberJids,omitempty"`
 	Name        string   `json:"name,omitempty"`
 	Description string   `json:"description,omitempty"`
 	PhotoURL    string   `json:"photoUrl,omitempty"`

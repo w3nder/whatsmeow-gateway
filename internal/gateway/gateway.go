@@ -26,6 +26,7 @@ import (
 	"github.com/w3nder/whatsmeow-gateway/internal/channelsettings"
 	"github.com/w3nder/whatsmeow-gateway/internal/dedupe"
 	"github.com/w3nder/whatsmeow-gateway/internal/groupinfo"
+	"github.com/w3nder/whatsmeow-gateway/internal/groups"
 	"github.com/w3nder/whatsmeow-gateway/internal/history"
 	"github.com/w3nder/whatsmeow-gateway/internal/mapper"
 	"github.com/w3nder/whatsmeow-gateway/internal/ownership"
@@ -636,6 +637,10 @@ func (g *gateway) SendHandler(ctx context.Context, cmd amqp.GatewaySendCommand) 
 		return fmt.Errorf("gateway: resolve client %s: %w", cmd.ChannelID, err)
 	}
 
+	if cmd, err = withEveryoneMentioned(sendCtx, client, cmd); err != nil {
+		return g.publishSendFailure(ctx, cmd, providerID, fmt.Errorf("gateway: mention everyone %s: %w", cmd.MessageID, err))
+	}
+
 	to, msg, nodes, err := mapper.BuildOutbound(sendCtx, client, cmd, fetchMediaURL)
 	if err != nil {
 		return g.publishSendFailure(ctx, cmd, providerID, fmt.Errorf("gateway: build outbound %s: %w", cmd.MessageID, err))
@@ -657,6 +662,18 @@ func (g *gateway) SendHandler(ctx context.Context, cmd amqp.GatewaySendCommand) 
 	}
 
 	return nil
+}
+
+func withEveryoneMentioned(ctx context.Context, client session.WAClient, cmd amqp.GatewaySendCommand) (amqp.GatewaySendCommand, error) {
+	if !cmd.MentionAll {
+		return cmd, nil
+	}
+	jid, err := parseGroupJID(cmd.To)
+	if err != nil {
+		return cmd, err
+	}
+	cmd.Mentions, err = groups.MentionAll(ctx, client, jid)
+	return cmd, err
 }
 
 func (g *gateway) reportedChat(ctx context.Context, client session.WAClient, to types.JID) types.JID {

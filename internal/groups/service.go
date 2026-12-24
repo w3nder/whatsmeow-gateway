@@ -44,6 +44,7 @@ type Info struct {
 	Announce         bool
 	ParticipantCount int
 	CreatedAt        time.Time
+	IsAdmin          *bool
 }
 
 type ActionResult struct {
@@ -123,7 +124,7 @@ func Describe(ctx context.Context, c GroupClient, jid types.JID) (Info, error) {
 	if err != nil {
 		return Info{}, Classify(err)
 	}
-	return infoOf(info), nil
+	return infoOf(info, selfOf(c)), nil
 }
 
 func Joined(ctx context.Context, c GroupClient) ([]Info, error) {
@@ -131,9 +132,10 @@ func Joined(ctx context.Context, c GroupClient) ([]Info, error) {
 	if err != nil {
 		return nil, Classify(err)
 	}
+	self := selfOf(c)
 	out := make([]Info, 0, len(list))
 	for _, info := range list {
-		out = append(out, infoOf(info))
+		out = append(out, infoOf(info, self))
 	}
 	return out, nil
 }
@@ -167,7 +169,7 @@ func Apply(ctx context.Context, c GroupClient, action string, jid types.JID, par
 		}
 		_, err = c.SetGroupPhoto(ctx, jid, photo)
 	case ActionRemoveParticipants:
-		return removeParticipants(ctx, c, jid, params.Phones, log)
+		return removeParticipants(ctx, c, jid, params, log)
 	default:
 		return ActionResult{}, amqp.RpcInvalidRequest(fmt.Sprintf("unknown action %q", action))
 	}
@@ -191,19 +193,27 @@ func setDescription(ctx context.Context, c GroupClient, jid types.JID, descripti
 	return ActionResult{}, nil
 }
 
-func removeParticipants(ctx context.Context, c GroupClient, jid types.JID, phones []string, log *slog.Logger) (ActionResult, error) {
+func removeParticipants(ctx context.Context, c GroupClient, jid types.JID, params amqp.GroupActionParams, log *slog.Logger) (ActionResult, error) {
 	info, err := c.GetGroupInfo(ctx, jid)
 	if err != nil {
 		return ActionResult{}, Classify(err)
 	}
-	wanted := wantedPhones(phones)
+	phones := wantedPhones(params.Phones)
+	members := wantedMembers(params.MemberJIDs)
 	self := selfOf(c)
-	targets := make([]types.JID, 0, len(phones))
+	targets := make([]types.JID, 0, len(params.Phones)+len(params.MemberJIDs))
 	for _, p := range info.Participants {
 		if self.is(p) {
 			continue
 		}
-		if matchesPhone(ctx, c, jid, p, wanted, log) {
+		if members.has(p) {
+			targets = append(targets, p.JID)
+			continue
+		}
+		if len(phones) == 0 {
+			continue
+		}
+		if _, match := phones[phoneOf(ctx, c, jid, p, log)]; match {
 			targets = append(targets, p.JID)
 		}
 	}
@@ -222,35 +232,35 @@ func removeParticipants(ctx context.Context, c GroupClient, jid types.JID, phone
 	return ActionResult{Removed: &removed}, nil
 }
 
-func matchesPhone(ctx context.Context, c GroupClient, group types.JID, p types.GroupParticipant, wanted map[string]struct{}, log *slog.Logger) bool {
-	if _, ok := wanted[p.PhoneNumber.User]; ok && p.PhoneNumber.User != "" {
-		return true
+type memberSet map[string]struct{}
+
+func wantedMembers(jids []string) memberSet {
+	wanted := make(memberSet, len(jids))
+	for _, jid := range jids {
+		wanted[jid] = struct{}{}
 	}
-	if p.JID.Server == types.DefaultUserServer {
-		if _, ok := wanted[p.JID.User]; ok {
+	return wanted
+}
+
+func (s memberSet) has(p types.GroupParticipant) bool {
+	for _, jid := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
+		if jid.IsEmpty() {
+			continue
+		}
+		if _, match := s[jid.ToNonAD().String()]; match {
 			return true
 		}
 	}
-	if p.PhoneNumber.User != "" || p.LID.User == "" {
-		return false
-	}
-	resolved, ok, err := c.PNForLID(ctx, p.LID)
-	if err != nil {
-		log.Warn("groups: resolve phone of a lid participant to remove", "group_jid", group.String(), "lid", p.LID.String(), "error", err)
-		return false
-	}
-	if !ok {
-		log.Debug("groups: lid participant has no known phone", "group_jid", group.String(), "lid", p.LID.String())
-		return false
-	}
-	_, match := wanted[resolved.User]
-	return match
+	return false
 }
 
 func wantedPhones(phones []string) map[string]struct{} {
 	wanted := make(map[string]struct{}, len(phones)*2)
 	for _, phone := range phones {
 		number := strings.TrimLeft(phone, "+")
+		if number == "" {
+			continue
+		}
 		wanted[number] = struct{}{}
 		if sibling, ok := brazilianSibling(number); ok {
 			wanted[sibling] = struct{}{}
@@ -335,14 +345,25 @@ func setPhotoFromURL(ctx context.Context, c GroupClient, fetch Fetch, jid types.
 	return err
 }
 
-func infoOf(info *types.GroupInfo) Info {
+func infoOf(info *types.GroupInfo, self selfIdentity) Info {
 	return Info{
 		GroupJID:         info.JID.String(),
 		Name:             info.Name,
 		Announce:         info.IsAnnounce,
 		ParticipantCount: participantCount(info),
 		CreatedAt:        createdAt(info),
+		IsAdmin:          self.adminOf(info),
 	}
+}
+
+func (s selfIdentity) adminOf(info *types.GroupInfo) *bool {
+	for _, p := range info.Participants {
+		if s.is(p) {
+			admin := p.IsAdmin || p.IsSuperAdmin
+			return &admin
+		}
+	}
+	return nil
 }
 
 func participantCount(info *types.GroupInfo) int {

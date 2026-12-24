@@ -22,6 +22,7 @@ const (
 	RpcCodeLocked         = "locked"
 	RpcCodeForbidden      = "forbidden"
 	RpcCodeGone           = "gone"
+	RpcCodeMemberGone     = "member_gone"
 	RpcCodeInternal       = "internal"
 )
 
@@ -42,6 +43,9 @@ func RpcBadGateway(message string) error { return &RpcError{Code: RpcCodeBadGate
 func RpcLocked(message string) error     { return &RpcError{Code: RpcCodeLocked, Message: message} }
 func RpcForbidden(message string) error  { return &RpcError{Code: RpcCodeForbidden, Message: message} }
 func RpcGone(message string) error       { return &RpcError{Code: RpcCodeGone, Message: message} }
+func RpcMemberGone(message string) error {
+	return &RpcError{Code: RpcCodeMemberGone, Message: message}
+}
 func RpcInvalidRequest(message string) error {
 	return &RpcError{Code: RpcCodeInvalidRequest, Message: message}
 }

@@ -66,7 +66,11 @@ func buildAction(ctx context.Context, cli MessageBuilder, cmd amqp.GatewaySendCo
 	case "edit":
 		return chat, cli.BuildEdit(chat, target, &waE2E.Message{Conversation: proto.String(cmd.Text)}), nil, nil
 	case "revoke":
-		return chat, cli.BuildRevoke(chat, types.EmptyJID, target), nil, nil
+		author, err := revokedAuthor(cmd)
+		if err != nil {
+			return types.JID{}, nil, nil, err
+		}
+		return chat, cli.BuildRevoke(chat, author, target), nil, nil
 	default:
 		sender, err := reactionSender(cmd, chat)
 		if err != nil {
@@ -97,9 +101,20 @@ func reactionSender(cmd amqp.GatewaySendCommand, chat types.JID) (types.JID, err
 	if cmd.TargetParticipantJID == "" {
 		return chat, nil
 	}
+	return targetParticipant(cmd)
+}
+
+func revokedAuthor(cmd amqp.GatewaySendCommand) (types.JID, error) {
+	if cmd.TargetParticipantJID == "" {
+		return types.EmptyJID, nil
+	}
+	return targetParticipant(cmd)
+}
+
+func targetParticipant(cmd amqp.GatewaySendCommand) (types.JID, error) {
 	participant, err := types.ParseJID(cmd.TargetParticipantJID)
 	if err != nil {
-		return types.JID{}, fmt.Errorf("mapper: parse reaction participant jid %q: %w", cmd.TargetParticipantJID, err)
+		return types.JID{}, fmt.Errorf("mapper: parse %s participant jid %q: %w", cmd.Kind, cmd.TargetParticipantJID, err)
 	}
 	return participant, nil
 }

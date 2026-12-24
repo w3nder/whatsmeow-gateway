@@ -3,11 +3,13 @@ package test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
 	rabbitmq "github.com/rabbitmq/amqp091-go"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
 
 	gatewayamqp "github.com/w3nder/whatsmeow-gateway/internal/amqp"
 	"github.com/w3nder/whatsmeow-gateway/internal/dedupe"
@@ -71,4 +73,50 @@ func TestGatewaySendHandlerForwardsInteractiveNodesToWAClient(t *testing.T) {
 	}
 
 	shutdownStatusRoundtripGateway(t, cancel, runErrCh)
+}
+
+func TestGatewaySendHandlerMentionsTheWholeGroup(t *testing.T) {
+	const channelID = "channel-mention-all"
+	group := types.NewJID("120363000000000001", types.GroupServer)
+	info := &types.GroupInfo{JID: group}
+	info.Participants = []types.GroupParticipant{{JID: types.NewJID("77", types.HiddenUserServer)}, {JID: types.NewJID("88", types.HiddenUserServer)}}
+	fake := newFakeWAClient()
+	fake.groups = map[string]*types.GroupInfo{group.String(): info}
+	fake.sendResp = whatsmeow.SendResponse{ID: "sent", Timestamp: time.Now()}
+
+	probeCh, deliveries, _, cancel, runErrCh := setupStatusRoundtripGateway(t, fake, channelID)
+	defer shutdownStatusRoundtripGateway(t, cancel, runErrCh)
+
+	send := func(messageID, to string) mapper.StatusEvent {
+		body, _ := json.Marshal(gatewayamqp.GatewaySendCommand{TenantID: "t", ChannelID: channelID, MessageID: messageID, To: to, Type: "text", Text: "Aviso", MentionAll: true})
+		ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		if err := probeCh.PublishWithContext(ctx, gatewayamqp.GatewaySendExchange, "0", false, false, rabbitmq.Publishing{ContentType: "application/json", Body: body}); err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+		var evt mapper.StatusEvent
+		if err := json.Unmarshal(waitForDelivery(t, deliveries, gatewayamqp.StatusRoutingKey, 10*time.Second).Body, &evt); err != nil {
+			t.Fatalf("status: %v", err)
+		}
+		return evt
+	}
+
+	if evt := send("mention-all-1", group.String()); evt.Status != "sent" {
+		t.Fatalf("status %+v", evt)
+	}
+	fake.mu.Lock()
+	mentioned := fake.lastMsg.GetExtendedTextMessage().GetContextInfo().GetMentionedJID()
+	fake.mu.Unlock()
+	if !slices.Equal(mentioned, []string{"77@lid", "88@lid"}) {
+		t.Fatalf("mentioned %v", mentioned)
+	}
+
+	if evt := send("mention-all-2", "120363000000000099@g.us"); evt.Status != "failed" {
+		t.Fatalf("an unknown group must fail, never go out without the mentions: %+v", evt)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.sendCalls != 1 {
+		t.Fatalf("send calls %d, want 1", fake.sendCalls)
+	}
 }
