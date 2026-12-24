@@ -2,6 +2,7 @@ package groups_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,6 +37,8 @@ type stubClient struct {
 	own              *types.JID
 	ownLID           types.JID
 	refused          map[string]bool
+	refusedCode      int
+	changes          []whatsmeow.ParticipantChange
 	bareCreate       bool
 	lidErr           error
 	previousTopicIDs []string
@@ -109,12 +112,13 @@ func (s *stubClient) SetGroupPhoto(_ context.Context, jid types.JID, jpeg []byte
 }
 
 func (s *stubClient) UpdateGroupParticipants(_ context.Context, jid types.JID, participants []types.JID, change whatsmeow.ParticipantChange) ([]types.GroupParticipant, error) {
+	s.changes = append(s.changes, change)
 	s.removed[jid.String()] = append(s.removed[jid.String()], participants...)
 	out := make([]types.GroupParticipant, 0, len(participants))
 	for _, p := range participants {
 		result := types.GroupParticipant{JID: p}
 		if s.refused[p.User] {
-			result.Error = 403
+			result.Error = cmp.Or(s.refusedCode, 403)
 		}
 		out = append(out, result)
 	}
@@ -234,6 +238,43 @@ func TestCreateCountsTheCreatorWhenWhatsAppReportsNoParticipants(t *testing.T) {
 	}
 }
 
+func TestInfoTellsWhetherTheChannelIsAdmin(t *testing.T) {
+	phone := types.NewJID("5511999990000", types.DefaultUserServer)
+	lid := types.NewJID("2002125877314", types.HiddenUserServer)
+	yes, no := true, false
+	cases := []struct {
+		name         string
+		participants []types.GroupParticipant
+		want         *bool
+	}{
+		{"admin by phone", []types.GroupParticipant{{JID: phone, IsAdmin: true}}, &yes},
+		{"creator by lid", []types.GroupParticipant{{JID: lid, LID: lid, IsSuperAdmin: true}}, &yes},
+		{"member while another is admin", []types.GroupParticipant{{JID: types.NewJID("5511888887777", types.DefaultUserServer), IsAdmin: true}, {JID: phone}}, &no},
+		{"channel absent from the list", nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := newStub()
+			stub.own, stub.ownLID = &phone, lid
+			jid := types.NewJID("120363000000000010", types.GroupServer)
+			stub.info[jid.String()] = &types.GroupInfo{JID: jid, Participants: tc.participants}
+			info, err := groups.Describe(context.Background(), stub, jid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined, err := groups.Joined(context.Background(), stub)
+			if err != nil || len(joined) != 1 {
+				t.Fatalf("joined %v (%v)", joined, err)
+			}
+			for _, got := range []*bool{info.IsAdmin, joined[0].IsAdmin} {
+				if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+					t.Fatalf("isAdmin %v, want %v", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestDescribeReportsZeroParticipantsWhenWhatsAppReportsNone(t *testing.T) {
 	stub := newStub()
 	jid := types.NewJID("120363000000000009", types.GroupServer)
@@ -283,6 +324,27 @@ func TestApplyRemoveParticipantsResolvesPhonesAgainstTheGroup(t *testing.T) {
 	}
 	if got := stub.removed[jid.String()]; len(got) != 1 || got[0].User != "2002125877314" {
 		t.Fatalf("must remove by the participant's primary JID (the LID here), got %v", got)
+	}
+}
+
+func TestApplyRemoveParticipantsRemovesByJIDWhoHidesThePhone(t *testing.T) {
+	stub := newStub()
+	own := types.NewJID("5511999887766", types.DefaultUserServer)
+	stub.own = &own
+	jid := types.NewJID("120363000000000009", types.GroupServer)
+	hidden := types.NewJID("2002125877314", types.HiddenUserServer)
+	stub.info[jid.String()] = &types.GroupInfo{JID: jid, Participants: []types.GroupParticipant{
+		{JID: own},
+		{JID: hidden, LID: hidden},
+		{JID: types.NewJID("2002125877315", types.HiddenUserServer), LID: types.NewJID("2002125877315", types.HiddenUserServer)},
+	}}
+
+	res, err := groups.Apply(context.Background(), stub, groups.ActionRemoveParticipants, jid, amqp.GroupActionParams{MemberJIDs: []string{hidden.String(), own.String(), "999@lid"}}, nil, slog.Default())
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := stub.removed[jid.String()]; len(got) != 1 || got[0] != hidden || res.Removed == nil || *res.Removed != 1 {
+		t.Fatalf("want only the hidden member removed, got %v", got)
 	}
 }
 
